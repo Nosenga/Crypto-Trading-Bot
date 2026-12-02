@@ -11,6 +11,13 @@ namespace TradingBot.Services
     {
         private const string ShadowModeTradeMarker = "SHADOW_MODE";
         private static readonly SemaphoreSlim _tradeLock = new(1, 1);
+        private static readonly HashSet<string> AllowedSymbols = new(
+            new[]
+            {
+                "BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT",
+                "ADAUSDT", "XRPUSDT", "DOTUSDT", "DOGEUSDT"
+            },
+            StringComparer.OrdinalIgnoreCase);
 
         private readonly AppDbContext _context;
         private readonly IMarketDataService _marketDataService;
@@ -119,6 +126,13 @@ namespace TradingBot.Services
             string? strategy, decimal? stopLoss, decimal? takeProfit,
             double confidence, string? signalSource)
         {
+            if (!AllowedSymbols.Contains(symbol))
+            {
+                throw new InvalidOperationException(
+                    $"Symbol {symbol} is not in the allowed trading whitelist.");
+            }
+            symbol = symbol.ToUpperInvariant();
+
             // Kill switch blocks all order paths, including manual trades.
             if (_safety.IsKillSwitchActive)
             {

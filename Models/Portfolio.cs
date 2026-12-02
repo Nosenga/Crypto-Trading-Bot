@@ -17,6 +17,9 @@ namespace TradingBot.Models
         [Key]
         public int Id { get; set; }
 
+        [Timestamp]
+        public byte[]? RowVersion { get; set; }
+
         [Column(TypeName = "decimal(18,2)")]
         public decimal InitialBalance { get; set; } = 100000m;
 

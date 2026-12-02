@@ -202,6 +202,70 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
+    public async Task Portfolio_stale_update_throws_concurrency_exception()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using (var setupContext = new AppDbContext(options))
+            await setupContext.Database.EnsureCreatedAsync();
+
+        await using var firstContext = new AppDbContext(options);
+        await using var secondContext = new AppDbContext(options);
+        var firstPortfolio = await firstContext.Portfolio.SingleAsync();
+        var secondPortfolio = await secondContext.Portfolio.SingleAsync();
+
+        firstPortfolio.CurrentBalance -= 100m;
+        await firstContext.SaveChangesAsync();
+
+        Assert.NotNull(firstPortfolio.RowVersion);
+        secondPortfolio.CurrentBalance -= 50m;
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(
+            () => secondContext.SaveChangesAsync());
+    }
+
+    [Fact]
+    public async Task Trade_with_symbol_outside_whitelist_is_rejected()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var broker = new TestBroker();
+        var service = CreateTradingService(context, broker);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.ExecuteTradeAsync("SHIBUSDT", TradeType.Buy, 0.001m));
+
+        Assert.Contains("not in the allowed trading whitelist", exception.Message);
+        Assert.Equal(0, broker.MarketOrderCalls);
+    }
+
+    [Fact]
+    public void Safety_service_activates_kill_switch_from_configuration()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["TradingBot:Safety:KillSwitch"] = "true"
+            })
+            .Build();
+
+        var safety = new SafetyService(configuration);
+
+        Assert.True(safety.IsKillSwitchActive);
+        Assert.Equal("Config KillSwitch=true on startup", safety.KillSwitchReason);
+    }
+
+    [Fact]
     public async Task Definite_market_order_rejection_cancels_pending_trade()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");

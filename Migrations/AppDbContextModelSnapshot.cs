@@ -228,6 +228,10 @@ namespace Trading_Bot_Website.Migrations
                     b.Property<decimal>("RealizedPnL")
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("BLOB");
+
                     b.Property<decimal>("StartOfDayBalance")
                         .HasColumnType("decimal(18,2)");
 

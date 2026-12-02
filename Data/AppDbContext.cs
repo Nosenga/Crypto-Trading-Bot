@@ -1,4 +1,5 @@
 // Data/AppDbContext.cs
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using TradingBot.Models;
 
@@ -28,6 +29,13 @@ namespace TradingBot.Data
 
             modelBuilder.Entity<Trade>()
                 .HasIndex(t => new { t.Symbol, t.Status });
+
+            // SQLite has no database-generated rowversion type, so the token is
+            // refreshed by this context whenever a portfolio row is written.
+            modelBuilder.Entity<Portfolio>()
+                .Property(portfolio => portfolio.RowVersion)
+                .IsConcurrencyToken()
+                .ValueGeneratedNever();
 
             modelBuilder.Entity<Signal>()
                 .HasIndex(s => new { s.Symbol, s.Source, s.CandleTimestamp })
@@ -93,6 +101,37 @@ namespace TradingBot.Data
                         .AddTicks(5187)
                 }
             );
+        }
+
+        public override int SaveChanges(bool acceptAllChangesOnSuccess)
+        {
+            RefreshPortfolioRowVersions();
+            return base.SaveChanges(acceptAllChangesOnSuccess);
+        }
+
+        public override Task<int> SaveChangesAsync(
+            bool acceptAllChangesOnSuccess,
+            CancellationToken cancellationToken = default)
+        {
+            RefreshPortfolioRowVersions();
+            return base.SaveChangesAsync(
+                acceptAllChangesOnSuccess, cancellationToken);
+        }
+
+        private void RefreshPortfolioRowVersions()
+        {
+            foreach (var entry in ChangeTracker.Entries<Portfolio>())
+            {
+                if (entry.State != EntityState.Added &&
+                    entry.State != EntityState.Modified)
+                {
+                    continue;
+                }
+
+                entry.Entity.RowVersion = RandomNumberGenerator.GetBytes(16);
+                if (entry.State == EntityState.Modified)
+                    entry.Property(portfolio => portfolio.RowVersion).IsModified = true;
+            }
         }
     }
 }

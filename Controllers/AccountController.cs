@@ -11,6 +11,8 @@ namespace TradingBot.Controllers
         private readonly IConfiguration _configuration;
         private static readonly Dictionary<string, (int Count, DateTime WindowStart)> _loginAttempts = new();
         private static readonly object _attemptsLock = new();
+        private static readonly string DummyPasswordHash =
+            PasswordHasher.Hash(Guid.NewGuid().ToString("N"));
         private const int MaxAttemptsPerMinute = 5;
 
         public AccountController(IConfiguration configuration)
@@ -50,9 +52,10 @@ namespace TradingBot.Controllers
             }
 
             var userOk = string.Equals(username, expectedUser, StringComparison.Ordinal);
-            var passOk = userOk && PasswordHasher.Verify(password ?? "", expectedHash);
+            var hashToCheck = userOk ? expectedHash : DummyPasswordHash;
+            var passOk = PasswordHasher.Verify(password ?? "", hashToCheck);
 
-            if (!passOk)
+            if (!userOk || !passOk)
             {
                 ModelState.AddModelError("", "Invalid username or password.");
                 ViewData["ReturnUrl"] = returnUrl;
