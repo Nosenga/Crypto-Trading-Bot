@@ -1,84 +1,104 @@
-# TradingBot Pro - Automated Crypto Trading Platform
+# 🤖 TradingBot Pro: Institutional-Grade Crypto Trading Platform
 
-A fully-featured, production-ready algorithmic trading bot built with ASP.NET Core MVC, Entity Framework Core, and SignalR. It supports automated strategy execution, backtesting, live price streaming, and **direct Binance integration** for live market trading.
+TradingBot Pro is a long-only spot trading bot built on ASP.NET Core 8. It focuses on **safety, mathematical accuracy, and risk management**, with a custom "Obsidian" cyberpunk UI.
 
-> 🚀 **Current Status:** Ready for Live Trading. The bot is fully compiled and authenticated with Binance. It is currently in a 24-hour security cooldown (standard for new Binance API keys) before executing its first real trade.
+The platform includes controls for portfolio concurrency, exchange-order recovery, and risk limits. Live trading carries financial risk; use Paper mode or Binance Spot Testnet while configuring and validating the system.
 
-## ✨ Features
+## 🚀 Key Features
 
-- **Live Binance Integration:** Fetches real-time prices directly from Binance via a secure `IBrokerClient` abstraction.
-- **Automated Strategy Engine:** Built-in support for Moving Average Crossover, RSI Overbought/Oversold, MACD, and Bollinger Bands.
-- **Obsidian UI:** Dark, minimalist, data-dense interface replacing Bootstrap — custom-styled panels (.p), grids (.grid), KPI cards (.kpis), and toast notifications.
-- **Real-Time Dashboard:** Interactive UI with Chart.js, showing live equity curves, open positions, and trade history.
-- **Multi-Mode Support:**
-  - **Paper Mode:** Trade with fake money using live Binance data (perfect for testing).
-  - **Live Mode:** Execute real market orders on Binance with built-in safety guards.
-- **Risk Management:** Fixed fractional position sizing (`RiskPerTradePercent`), configurable position caps (`MaxPositionSize` and `MaxOpenPositions`), and configurable Stop-Loss/Take-Profit limits.
-- **Daily Loss Limit:** Auto-disables trading when daily loss threshold is hit, with console warning "Daily Loss Limit Hit".
-- **Kill Switch:** Emergency halt for all trading activity, activatable/deactivatable by admin.
-- **Shadow Mode:** All trades executed in "paper" mode only — console logs `[Shadow Mode] Would have bought {Quantity} {Symbol}`, no orders sent to Binance.
-- **Backtesting Engine:** Simulate historical performance and calculate Sharpe Ratio, Max Drawdown, and Win Rate.
-- **SignalR Real-Time Updates:** WebSocket-style live price ticker updates directly on the dashboard.
+### 🛡️ Safety & Risk Management (Phases 0-5)
+* **Kill Switch**: Immediately halts trading operations.
+* **Shadow Mode**: Logs intended trades without sending orders to the exchange.
+* **Daily Loss & Drawdown Limits**: Disarms trading when configured equity thresholds are reached.
+* **Race Condition Protection**: Database concurrency tokens and synchronization protect portfolio updates.
+* **OCO Stop-Loss**: Uses native One-Cancels-the-Other orders on Binance for live positions.
+* **Pending Order Resolver**: Reconciles pending trades after uncertain network or exchange responses.
 
-## 🧰 Tech Stack
+### 📊 Real Data & Backtesting (Phases 2-4)
+* **Binance Klines**: Fetches live and historical market data from Binance.
+* **Closed Candle Signals**: Indicators and signals use closed candles to avoid acting on incomplete data.
+* **Backtester**: Models 0.1% fees, slippage, and intrabar stop-loss/take-profit execution.
+* **News Sentiment Engine**: Fetches crypto news via RSS and scores sentiment from -1.0 to +1.0. News veto enforcement is configurable and defaults to log-only mode.
 
-- **Framework:** .NET 8 (ASP.NET Core MVC)
-- **Database:** SQLite (Entity Framework Core)
-- **Real-Time Communication:** SignalR
-- **Exchange API:** Binance.Net (v8.6.0)
-- **Architecture:** Repository Pattern, Adapter Pattern (`IBrokerClient`), BackgroundService Worker
-- **Frontend:** Obsidian UI design system (replacing Bootstrap 5), Chart.js, FontAwesome
+### 🧠 Multi-Strategy Engine
+* **Trend Following**: Moving Average Crossover and MACD.
+* **Mean Reversion**: RSI Overbought/Oversold, Bollinger Bands, and Bollinger Band Reversion.
+* **Confluence & Volume**: MACD+RSI Confluence and Volume Breakout.
+* **ATR Trailing Stops**: Tightens local stop-loss values using Average True Range. The current implementation does not replace the live Binance OCO order when a trailing stop changes.
 
-## 📂 Project Structure
+### 🎨 Obsidian UI (Phase 6)
+* Custom, data-dense dark mode interface.
+* Real-time price updates via SignalR.
+* Command Palette (Ctrl+K), interactive charts, and responsive grid layouts.
 
-- `Controllers/` - MVC Controllers for Dashboard, Trading, Strategies, and Backtesting.
-- `Services/` - Core business logic (MarketData, Signal, TradingBot, Backtest, Broker services).
-- `Core/Interfaces/` - Abstractions including `IBrokerClient` for exchange-agnostic trading.
-- `Models/` - Database entities (Trade, Strategy, Portfolio, Signal, MarketData).
-- `Hubs/` - SignalR Hub (`TradingHub`) for pushing live prices to the UI.
+## 🛠️ Technology Stack
+* **Backend**: C#, .NET 8, ASP.NET Core MVC
+* **Database**: SQLite via Entity Framework Core
+* **Exchange API**: Binance.Net (Testnet and Mainnet support)
+* **Frontend**: HTML5, custom Obsidian CSS, vanilla JavaScript, and Chart.js
+* **Testing**: xUnit (26+ tests covering order recovery, concurrency, indicators, and strategy logic)
 
-## 🛠️ How to Run (Development)
+## 🚦 How to Run
 
-1. Clone the repository.
-2. Open the `.csproj` in VS Code or Visual Studio 2022+.
-3. Restore NuGet packages: `dotnet restore`
-4. **Run the application:** `dotnet run`
-5. Navigate to `https://localhost:5021`.
+1. **Clone the repository**:
+   ```sh
+   git clone https://github.com/Nosenga/Crypto-Trading-Bot.git
+   cd Crypto-Trading-Bot
+   ```
+2. **Configure the application**:
+   * Copy `appsettings.example.json` to `appsettings.json`.
+   * The example configuration uses Paper mode, BTCUSDT and ETHUSDT, and Binance Testnet.
+   * Store API credentials and the admin password hash in .NET user-secrets rather than committing them to source control.
+3. **Initialize user-secrets** (once per project):
+   ```sh
+   dotnet user-secrets init
+   dotnet user-secrets set "TradingBot:Binance:ApiKey" "<testnet-api-key>"
+   dotnet user-secrets set "TradingBot:Binance:ApiSecret" "<testnet-api-secret>"
+   dotnet user-secrets set "Admin:PasswordHash" "<bcrypt-hash>"
+   ```
+   Generate the BCrypt hash locally with `TradingBot.Tools.PasswordHasher.Hash(plaintext)` using a local C# runner. The application refuses to start if `Admin:PasswordHash` is empty.
+4. **Apply database migrations**:
+   ```sh
+   dotnet ef database update
+   ```
+5. **Run the application**:
+   ```sh
+   dotnet run
+   ```
+6. **Access the UI** at [http://localhost:5021](http://localhost:5021).
 
-> ⚠️ **Note:** The `tradingbot.db` file is gitignored. The app will automatically create the database and seed the initial `$1,000,000` portfolio and default strategies on the first run.
+### Modes of Operation
+* `"Mode": "Paper"`: Simulates fills using real Binance market prices. Binance trading API keys are not required.
+* `"Mode": "Live"`, `"UseTestnet": true`: Sends orders to Binance Spot Testnet.
+* `"Mode": "Live"`, `"UseTestnet": false`: Routes orders to Binance Mainnet. Real orders additionally require `EnableLiveOrders` and `LiveTradingAcknowledged` to be explicitly enabled. **This can trade real money.**
 
-## 🔐 Admin Password
+Keep `EnableLiveOrders` disabled unless you have deliberately reviewed the configuration and tested the bot in Paper mode and on Testnet. Never commit API keys, API secrets, or password hashes.
 
-Generate a BCrypt hash locally with `TradingBot.Tools.PasswordHasher.Hash`; the application does not ship a password-hashing command. Store the hash in user-secrets:
+## 🗺️ The Roadmap: What's in Store for V2?
 
-```text
-dotnet user-secrets init
-dotnet user-secrets set "Admin:PasswordHash" "<the hash>"
-```
+V2 is focused on transforming the bot from a monolithic system into an **Agentic Trading Platform** powered by AI.
 
-Initialize user-secrets only once per project. The password hash is kept out of `appsettings.json`.
-The application refuses to start if `Admin:PasswordHash` is empty. Generate the
-hash by calling `TradingBot.Tools.PasswordHasher.Hash(plaintext)` from a local
-C# runner, then store the result with the command above.
+### 1. The AI Agent Architecture (The "Brain")
+We will replace the hardcoded rule-based logic with a multi-agent system:
+* **The Analyst Agent**: Uses an LLM (like Gemini Flash or Llama 3) to read full news articles, parse sentiment nuance, and assign a volatility-weighted confidence score to assets.
+* **The Strategy Agent**: Receives Technical Analysis (TA) from the bot and Fundamental Analysis (FA) from the Analyst Agent, then makes a reasoned trade decision (e.g., "RSI says buy, but the SEC just sued Binance; I will veto").
+* **The Executor Agent**: Optimizes order execution by splitting large trades into limit orders to minimize slippage.
+* **The Risk Agent**: Constantly monitors portfolio correlation and macro-market conditions, capable of triggering the Kill Switch autonomously.
 
-## 🔑 Configuration (appsettings.json)
+### 2. Exchange-Side Trailing Stops
+Currently, the bot tracks trailing stops locally. In V2, the bot will dynamically Cancel and Replace (Cancel-Replace) the actual OCO orders on Binance as the price moves, ensuring the exchange protects the profits even if the bot goes offline.
 
-```json
-"TradingBot": {
-  "Mode": "Paper", // Change to "Live" to use real Binance data
-  "MaxOpenPositions": 10,
-  "MaxPositionSize": 1000, // Hard cap on position value per trade
-  "RiskPerTradePercent": 1.0,
-  "RiskManagement": {
-    "DailyLossLimitPercent": 3.0,
-    "MaxDrawdownLimitPercent": 10.0
-  },
-  "DefaultStopLossPercent": 2.0,
-  "DefaultTakeProfitPercent": 5.0,
-  "Binance": {
-    "ApiKey": "YOUR_REAL_KEY_HERE",
-    "ApiSecret": "YOUR_REAL_SECRET_HERE",
-    "EnableLiveOrders": false, // Set to true ONLY after explicit safety review
-    "UseTestnet": true // Defaults to Testnet; set false only for approved live trading
-  }
-}
+### 3. Telegram Alerts & Remote Control
+* Real-time Telegram notifications for trade executions, Daily Loss limits hit, and pending-order recovery.
+* An interactive Telegram bot to type `/arm`, `/disarm`, or `/status` remotely.
+
+### 4. Advanced Backtesting (Walk-Forward & Monte Carlo)
+* Implement Walk-Forward Analysis to prevent overfitting.
+* Run Monte Carlo simulations to test how the strategy handles randomized historical price paths.
+
+### 5. Dockerization & Cloud Deployment
+* Provide a `Dockerfile` and `docker-compose.yml` for one-click deployment to a $5/month DigitalOcean droplet or AWS EC2 instance.
+* Migrate from SQLite to PostgreSQL for high-availability setups.
+
+---
+*Built with passion, deep-seeking, and a lot of coffee. We ball.* 🏀🚀

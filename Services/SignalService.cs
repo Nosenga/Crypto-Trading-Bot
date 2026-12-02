@@ -322,17 +322,17 @@ namespace TradingBot.Services
                 };
             }
 
-            if (latest.BollingerUpper is decimal upperBand &&
-                latest.Close >= upperBand)
+            if (latest.SMA20 is decimal sma20 &&
+                latest.Close >= sma20)
             {
                 return new Signal
                 {
                     Symbol = latest.Symbol,
-                    Type = SignalType.StrongSell,
+                    Type = SignalType.Sell,
                     Price = latest.Close,
-                    Confidence = 80,
+                    Confidence = 75,
                     Source = "Bollinger Reversion",
-                    Reason = "Price touched or crossed the upper Bollinger Band",
+                    Reason = "Price returned to or crossed above the 20-period SMA",
                     CandleTimestamp = latest.Timestamp
                 };
             }
@@ -409,6 +409,21 @@ namespace TradingBot.Services
             if (latest.Volume <= averageVolume * 1.5m ||
                 latest.Close <= previousHigh)
             {
+                if (latest.SMA20 is decimal sma20 &&
+                    latest.Close < sma20)
+                {
+                    return new Signal
+                    {
+                        Symbol = latest.Symbol,
+                        Type = SignalType.Sell,
+                        Price = latest.Close,
+                        Confidence = 70,
+                        Source = "Volume Breakout",
+                        Reason = "Price fell below the 20-period SMA",
+                        CandleTimestamp = latest.Timestamp
+                    };
+                }
+
                 return null;
             }
 

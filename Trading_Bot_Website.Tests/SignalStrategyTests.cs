@@ -26,6 +26,21 @@ public sealed class SignalStrategyTests
     }
 
     [Fact]
+    public async Task Bollinger_reversion_generates_sell_at_sma20()
+    {
+        var signals = await GenerateSignalsAsync(latest =>
+        {
+            latest.Close = 100m;
+            latest.BollingerLower = 90m;
+            latest.SMA20 = 100m;
+        });
+
+        Assert.Contains(signals, signal =>
+            signal.Source == "Bollinger Reversion" &&
+            signal.Type == SignalType.Sell);
+    }
+
+    [Fact]
     public async Task Confluence_generates_buy_when_macd_and_rsi_confirm()
     {
         var signals = await GenerateSignalsAsync(latest =>
@@ -93,6 +108,21 @@ public sealed class SignalStrategyTests
 
         Assert.DoesNotContain(noBreakout, signal =>
             signal.Source == "Volume Breakout");
+    }
+
+    [Fact]
+    public async Task Volume_breakout_generates_sell_below_sma20()
+    {
+        var signals = await GenerateSignalsAsync(latest =>
+        {
+            latest.Close = 99m;
+            latest.Volume = 100m;
+            latest.SMA20 = 100m;
+        });
+
+        Assert.Contains(signals, signal =>
+            signal.Source == "Volume Breakout" &&
+            signal.Type == SignalType.Sell);
     }
 
     private static async Task<List<Signal>> GenerateSignalsAsync(
