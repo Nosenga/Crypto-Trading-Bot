@@ -37,6 +37,9 @@ namespace TradingBot.Models
 
         // Technical indicators
         [Column(TypeName = "decimal(18,8)")]
+        public decimal? ATR { get; set; }
+
+        [Column(TypeName = "decimal(18,8)")]
         public decimal? SMA20 { get; set; }
 
         [Column(TypeName = "decimal(18,8)")]

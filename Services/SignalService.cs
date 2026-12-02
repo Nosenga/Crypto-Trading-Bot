@@ -69,6 +69,22 @@ namespace TradingBot.Services
             var bbSignal = AnalyzeBollingerSignal(latest);
             if (bbSignal != null) signals.Add(bbSignal);
 
+            // 5. Bollinger mean-reversion strategy
+            var bollingerReversionSignal =
+                AnalyzeBollingerReversionSignal(latest);
+            if (bollingerReversionSignal != null)
+                signals.Add(bollingerReversionSignal);
+
+            // 6. MACD and RSI confluence strategy
+            var confluenceSignal = AnalyzeConfluenceSignal(latest);
+            if (confluenceSignal != null) signals.Add(confluenceSignal);
+
+            // 7. Volume-confirmed breakout strategy
+            var volumeBreakoutSignal =
+                AnalyzeVolumeBreakoutSignal(data, latest);
+            if (volumeBreakoutSignal != null)
+                signals.Add(volumeBreakoutSignal);
+
             // Save signals
             if (signals.Any())
             {
@@ -287,6 +303,125 @@ namespace TradingBot.Services
             }
 
             return null;
+        }
+
+        private Signal? AnalyzeBollingerReversionSignal(MarketData latest)
+        {
+            if (latest.BollingerLower is decimal lowerBand &&
+                latest.Close <= lowerBand)
+            {
+                return new Signal
+                {
+                    Symbol = latest.Symbol,
+                    Type = SignalType.StrongBuy,
+                    Price = latest.Close,
+                    Confidence = 80,
+                    Source = "Bollinger Reversion",
+                    Reason = "Price touched or crossed the lower Bollinger Band",
+                    CandleTimestamp = latest.Timestamp
+                };
+            }
+
+            if (latest.BollingerUpper is decimal upperBand &&
+                latest.Close >= upperBand)
+            {
+                return new Signal
+                {
+                    Symbol = latest.Symbol,
+                    Type = SignalType.StrongSell,
+                    Price = latest.Close,
+                    Confidence = 80,
+                    Source = "Bollinger Reversion",
+                    Reason = "Price touched or crossed the upper Bollinger Band",
+                    CandleTimestamp = latest.Timestamp
+                };
+            }
+
+            return null;
+        }
+
+        private Signal? AnalyzeConfluenceSignal(MarketData latest)
+        {
+            if (latest.RSI is decimal rsi && rsi > 75)
+            {
+                return new Signal
+                {
+                    Symbol = latest.Symbol,
+                    Type = SignalType.Sell,
+                    Price = latest.Close,
+                    Confidence = 75,
+                    Source = "Confluence",
+                    Reason = $"RSI is overbought at {rsi:F1}",
+                    CandleTimestamp = latest.Timestamp
+                };
+            }
+
+            if (latest.MACDLine is decimal macdLine &&
+                latest.MACDSignal is decimal macdSignal)
+            {
+                if (macdLine < macdSignal)
+                {
+                    return new Signal
+                    {
+                        Symbol = latest.Symbol,
+                        Type = SignalType.Sell,
+                        Price = latest.Close,
+                        Confidence = 75,
+                        Source = "Confluence",
+                        Reason = "MACD is below its signal line",
+                        CandleTimestamp = latest.Timestamp
+                    };
+                }
+
+                if (macdLine > macdSignal &&
+                    latest.RSI is decimal currentRsi &&
+                    currentRsi > 50 && currentRsi < 70)
+                {
+                    return new Signal
+                    {
+                        Symbol = latest.Symbol,
+                        Type = SignalType.Buy,
+                        Price = latest.Close,
+                        Confidence = 75,
+                        Source = "Confluence",
+                        Reason = $"MACD is above its signal line and RSI is {currentRsi:F1}",
+                        CandleTimestamp = latest.Timestamp
+                    };
+                }
+            }
+
+            return null;
+        }
+
+        private Signal? AnalyzeVolumeBreakoutSignal(
+            List<MarketData> data, MarketData latest)
+        {
+            const int lookback = 20;
+            if (data.Count <= lookback)
+                return null;
+
+            var previousCandles = data
+                .Skip(data.Count - lookback - 1)
+                .Take(lookback)
+                .ToList();
+            var averageVolume = previousCandles.Average(candle => candle.Volume);
+            var previousHigh = previousCandles.Max(candle => candle.High);
+            if (latest.Volume <= averageVolume * 1.5m ||
+                latest.Close <= previousHigh)
+            {
+                return null;
+            }
+
+            return new Signal
+            {
+                Symbol = latest.Symbol,
+                Type = SignalType.StrongBuy,
+                Price = latest.Close,
+                Confidence = 80,
+                Source = "Volume Breakout",
+                Reason = "Price broke the prior 20-candle high on elevated volume",
+                CandleTimestamp = latest.Timestamp
+            };
         }
 
         public async Task<List<Signal>> GetActiveSignalsAsync()

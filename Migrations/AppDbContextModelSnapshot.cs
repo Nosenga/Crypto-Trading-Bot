@@ -106,6 +106,9 @@ namespace Trading_Bot_Website.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<decimal?>("ATR")
+                        .HasColumnType("decimal(18,8)");
+
                     b.Property<decimal?>("BollingerLower")
                         .HasColumnType("decimal(18,8)");
 
@@ -482,6 +485,66 @@ namespace Trading_Bot_Website.Migrations
                             TotalProfitLoss = 0m,
                             TotalTrades = 0,
                             Type = 2,
+                            WinningTrades = 0
+                        },
+                        new
+                        {
+                            Id = 4,
+                            CreatedAt = new DateTime(2026, 12, 2, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Mean reversion using Bollinger Band extremes",
+                            LosingTrades = 0,
+                            MaxDrawdown = 0m,
+                            MaxPositionSize = 10000m,
+                            Name = "Bollinger Reversion",
+                            Parameters = "{}",
+                            RiskPerTradePercent = 1m,
+                            Status = 0,
+                            StopLossPercent = 2m,
+                            Symbol = "BTCUSDT",
+                            TakeProfitPercent = 4m,
+                            TotalProfitLoss = 0m,
+                            TotalTrades = 0,
+                            Type = 8,
+                            WinningTrades = 0
+                        },
+                        new
+                        {
+                            Id = 5,
+                            CreatedAt = new DateTime(2026, 12, 2, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Combined MACD and RSI confirmation",
+                            LosingTrades = 0,
+                            MaxDrawdown = 0m,
+                            MaxPositionSize = 10000m,
+                            Name = "Confluence Swing",
+                            Parameters = "{}",
+                            RiskPerTradePercent = 1m,
+                            Status = 0,
+                            StopLossPercent = 2.5m,
+                            Symbol = "ETHUSDT",
+                            TakeProfitPercent = 5m,
+                            TotalProfitLoss = 0m,
+                            TotalTrades = 0,
+                            Type = 9,
+                            WinningTrades = 0
+                        },
+                        new
+                        {
+                            Id = 6,
+                            CreatedAt = new DateTime(2026, 12, 2, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Breakout confirmed by increased trading volume",
+                            LosingTrades = 0,
+                            MaxDrawdown = 0m,
+                            MaxPositionSize = 10000m,
+                            Name = "Volume Breakout",
+                            Parameters = "{}",
+                            RiskPerTradePercent = 1m,
+                            Status = 0,
+                            StopLossPercent = 3m,
+                            Symbol = "BTCUSDT",
+                            TakeProfitPercent = 6m,
+                            TotalProfitLoss = 0m,
+                            TotalTrades = 0,
+                            Type = 10,
                             WinningTrades = 0
                         });
                 });

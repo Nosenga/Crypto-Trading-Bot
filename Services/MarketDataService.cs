@@ -49,6 +49,35 @@ namespace TradingBot.Services
         public async Task<List<MarketData>> CalculateIndicatorsAsync(
             List<MarketData> data)
         {
+            var trueRanges = new decimal[data.Count];
+            for (var i = 0; i < data.Count; i++)
+            {
+                var candle = data[i];
+                var trueRange = candle.High - candle.Low;
+                if (i > 0)
+                {
+                    var previousClose = data[i - 1].Close;
+                    trueRange = Math.Max(
+                        trueRange,
+                        Math.Max(
+                            Math.Abs(candle.High - previousClose),
+                            Math.Abs(candle.Low - previousClose)));
+                }
+
+                trueRanges[i] = trueRange;
+                candle.ATR = null;
+            }
+
+            const int atrPeriod = 14;
+            for (var i = atrPeriod - 1; i < data.Count; i++)
+            {
+                data[i].ATR = Math.Round(
+                    trueRanges.Skip(i - atrPeriod + 1)
+                        .Take(atrPeriod)
+                        .Average(),
+                    8);
+            }
+
             if (data.Count < 50) return data;
 
             var closes = data.Select(d => d.Close).ToList();
@@ -79,6 +108,12 @@ namespace TradingBot.Services
                 data[i + 14].RSI = Math.Round(rsi[i], 2);
 
             // MACD
+            foreach (var candle in data)
+            {
+                candle.MACDLine = null;
+                candle.MACDSignal = null;
+            }
+
             for (int i = 25; i < data.Count; i++)
             {
                 if (data[i].EMA12 is decimal ema12Value &&
@@ -87,6 +122,21 @@ namespace TradingBot.Services
                     data[i].MACDLine = Math.Round(
                         ema12Value - ema26Value, 8);
                 }
+            }
+
+            const int macdSignalPeriod = 9;
+            var macdValues = data
+                .Skip(25)
+                .Select(candle => candle.MACDLine
+                    ?? throw new InvalidOperationException(
+                        "MACD line was not calculated for an eligible candle."))
+                .ToList();
+            var macdSignalValues = CalculateEMA(
+                macdValues, macdSignalPeriod);
+            for (var i = 0; i < macdSignalValues.Count; i++)
+            {
+                data[25 + macdSignalPeriod - 1 + i].MACDSignal =
+                    Math.Round(macdSignalValues[i], 8);
             }
 
             // Bollinger Bands (20-period, 2 std dev)

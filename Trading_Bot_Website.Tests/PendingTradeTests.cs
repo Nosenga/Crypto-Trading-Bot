@@ -281,6 +281,91 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
+    public async Task Stop_loss_trails_up_by_two_atr_without_loosening()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        context.Trades.AddRange(
+            new Trade
+            {
+                Symbol = "BTCUSDT",
+                Type = TradeType.Buy,
+                EntryPrice = 90m,
+                Quantity = 1m,
+                TotalValue = 90m,
+                StopLoss = 90m,
+                Status = TradeStatus.Executed,
+                ExecutedAt = DateTime.UtcNow,
+                Notes = "trail-test-1"
+            },
+            new Trade
+            {
+                Symbol = "BTCUSDT",
+                Type = TradeType.Buy,
+                EntryPrice = 98m,
+                Quantity = 1m,
+                TotalValue = 98m,
+                StopLoss = 98m,
+                Status = TradeStatus.Executed,
+                ExecutedAt = DateTime.UtcNow,
+                Notes = "trail-test-2"
+            },
+            new Trade
+            {
+                Symbol = "BTCUSDT",
+                Type = TradeType.Buy,
+                EntryPrice = 90m,
+                Quantity = 1m,
+                TotalValue = 90m,
+                Status = TradeStatus.Executed,
+                ExecutedAt = DateTime.UtcNow,
+                Notes = "trail-test-3"
+            });
+        context.MarketData.Add(new MarketData
+        {
+            Symbol = "BTCUSDT",
+            Open = 99m,
+            High = 101m,
+            Low = 98m,
+            Close = 100m,
+            Volume = 1m,
+            Timestamp = DateTime.UtcNow,
+            CloseTime = DateTime.UtcNow.AddMinutes(1),
+            IsClosed = true,
+            ATR = 2m
+        });
+        await context.SaveChangesAsync();
+
+        var trades = await context.Trades
+            .OrderBy(trade => trade.Id)
+            .ToListAsync();
+        var service = CreateTradingService(
+            context, new TestBroker { CurrentPrice = 100m });
+
+        var anyClosed = await service.CheckStopLossAndTakeProfitAsync();
+
+        Assert.False(anyClosed);
+        Assert.Equal(96m, trades[0].StopLoss);
+        Assert.Equal(98m, trades[1].StopLoss);
+        Assert.Equal(3, trades.Count);
+
+        context.ChangeTracker.Clear();
+        var persistedTrades = await context.Trades
+            .OrderBy(trade => trade.Id)
+            .ToListAsync();
+        Assert.Equal(96m, persistedTrades[0].StopLoss);
+        Assert.Equal(98m, persistedTrades[1].StopLoss);
+        Assert.Equal(96m, persistedTrades[2].StopLoss);
+    }
+
+    [Fact]
     public async Task Trade_with_symbol_outside_whitelist_is_rejected()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");

@@ -816,9 +816,6 @@ namespace TradingBot.Services
 
     foreach (var trade in openTrades)
     {
-        if (!trade.StopLoss.HasValue && !trade.TakeProfit.HasValue)
-            continue;
-
         decimal currentPrice;
         try
         {
@@ -859,6 +856,30 @@ namespace TradingBot.Services
                 {
                     closed.Status = TradeStatus.TakeProfitHit;
                     anyClosed = true;
+                }
+            }
+            else
+            {
+                var marketData = await _context.MarketData
+                    .Where(data =>
+                        data.Symbol == trade.Symbol &&
+                        data.IsClosed)
+                    .OrderByDescending(data => data.Timestamp)
+                    .FirstOrDefaultAsync();
+                if (marketData?.ATR is not > 0m)
+                    continue;
+
+                var trailingDistance = marketData.ATR.Value * 2.0m;
+                var newStopLoss = currentPrice - trailingDistance;
+                if (newStopLoss > 0 &&
+                    (trade.StopLoss is null ||
+                     newStopLoss > trade.StopLoss.Value))
+                {
+                    trade.StopLoss = newStopLoss;
+                    await _context.SaveChangesAsync();
+                    _logger.LogInformation(
+                        "Trailing stop updated for trade #{Id} to {NewSL}",
+                        trade.Id, newStopLoss);
                 }
             }
         }
@@ -1045,6 +1066,9 @@ namespace TradingBot.Services
             StrategyType.RSI => "RSI",
             StrategyType.MACD => "MACD",
             StrategyType.BollingerBands => "Bollinger Bands",
+            StrategyType.BollingerReversion => "Bollinger Reversion",
+            StrategyType.Confluence => "Confluence",
+            StrategyType.VolumeBreakout => "Volume Breakout",
             _ => null
         };
 
