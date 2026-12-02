@@ -891,8 +891,17 @@ namespace TradingBot.Services
 
             if (!activeStrategies.Any()) return 0;
 
+            var allowedSymbols = _configuration
+                .GetSection("TradingBot:AllowedSymbols")
+                .Get<string[]>() ?? new[] { "BTCUSDT", "ETHUSDT" };
+            allowedSymbols = allowedSymbols
+                .Where(symbol => !string.IsNullOrWhiteSpace(symbol))
+                .Select(symbol => symbol.Trim().ToUpperInvariant())
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
             var pendingSignals = await _context.Signals
-                .Where(s => !s.IsExecuted &&
+                .Where(s => allowedSymbols.Contains(s.Symbol) &&
+                    !s.IsExecuted &&
                     (s.ExpiresAt == null || s.ExpiresAt > DateTime.UtcNow))
                 .OrderByDescending(s => s.GeneratedAt)
                 .ToListAsync();

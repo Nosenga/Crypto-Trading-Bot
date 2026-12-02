@@ -324,6 +324,110 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
+    public async Task Signal_generation_skips_non_whitelisted_symbols()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var now = DateTime.UtcNow;
+        var candles = Enumerable.Range(0, 50)
+            .Select(index => new MarketData
+            {
+                Symbol = "BNBUSDT",
+                Open = 100m,
+                High = 101m,
+                Low = 99m,
+                Close = 100m,
+                Volume = 1m,
+                Timestamp = now.AddMinutes(index),
+                CloseTime = now.AddMinutes(index + 1),
+                IsClosed = true,
+                SMA20 = index == 49 ? 101m : 100m,
+                SMA50 = 100m
+            });
+        context.MarketData.AddRange(candles);
+        await context.SaveChangesAsync();
+
+        var newsService = new TestNewsService();
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["TradingBot:AllowedSymbols:0"] = "BTCUSDT",
+                ["TradingBot:AllowedSymbols:1"] = "ETHUSDT"
+            })
+            .Build();
+        var service = new SignalService(
+            context,
+            new TestMarketDataService(),
+            newsService,
+            NullLogger<SignalService>.Instance,
+            configuration);
+
+        var signals = await service.GenerateSignalsAsync("BNBUSDT");
+
+        Assert.Empty(signals);
+        Assert.Equal(0, await context.Signals.CountAsync());
+        Assert.Equal(0, newsService.CallCount);
+    }
+
+    [Fact]
+    public async Task Active_signals_are_filtered_to_configured_symbols()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+        context.Signals.AddRange(
+            new Signal
+            {
+                Symbol = "BTCUSDT",
+                Type = SignalType.Buy,
+                Price = 50_000m,
+                Confidence = 80,
+                Source = "test",
+                CandleTimestamp = DateTime.UtcNow
+            },
+            new Signal
+            {
+                Symbol = "BNBUSDT",
+                Type = SignalType.Buy,
+                Price = 500m,
+                Confidence = 90,
+                Source = "test",
+                CandleTimestamp = DateTime.UtcNow.AddMinutes(1)
+            });
+        await context.SaveChangesAsync();
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["TradingBot:AllowedSymbols:0"] = "BTCUSDT",
+                ["TradingBot:AllowedSymbols:1"] = "ETHUSDT"
+            })
+            .Build();
+        var service = new SignalService(
+            context,
+            new TestMarketDataService(),
+            new TestNewsService(),
+            NullLogger<SignalService>.Instance,
+            configuration);
+
+        var signals = await service.GetActiveSignalsAsync();
+
+        Assert.Collection(signals, signal => Assert.Equal("BTCUSDT", signal.Symbol));
+    }
+
+    [Fact]
     public void Safety_service_activates_kill_switch_from_configuration()
     {
         var configuration = new ConfigurationBuilder()
@@ -616,6 +720,17 @@ public sealed class PendingTradeTests
         public Task RefreshRecentCandlesAsync(
             string symbol, string timeframe = "1m", int limit = 100) =>
             Task.CompletedTask;
+    }
+
+    private sealed class TestNewsService : INewsService
+    {
+        public int CallCount { get; private set; }
+
+        public Task<double> GetCurrentMarketSentimentAsync()
+        {
+            CallCount++;
+            return Task.FromResult(0.0);
+        }
     }
 
     private sealed class TestSafetyService : ISafetyService

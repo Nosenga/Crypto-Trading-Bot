@@ -29,6 +29,14 @@ namespace TradingBot.Services
 
         public async Task<List<Signal>> GenerateSignalsAsync(string symbol)
         {
+            var allowedSymbols = GetAllowedSymbols();
+            if (string.IsNullOrWhiteSpace(symbol))
+                return new List<Signal>();
+
+            symbol = symbol.Trim().ToUpperInvariant();
+            if (!allowedSymbols.Contains(symbol, StringComparer.Ordinal))
+                return new List<Signal>();
+
             var enforceNewsVeto = _configuration.GetValue<bool>(
                 "TradingBot:News:EnforceVeto", false);
             var signals = new List<Signal>();
@@ -283,11 +291,24 @@ namespace TradingBot.Services
 
         public async Task<List<Signal>> GetActiveSignalsAsync()
         {
+            var allowedSymbols = GetAllowedSymbols();
             return await _context.Signals
-                .Where(s => !s.IsExecuted &&
+                .Where(s => allowedSymbols.Contains(s.Symbol) &&
+                    !s.IsExecuted &&
                     (s.ExpiresAt == null || s.ExpiresAt > DateTime.UtcNow))
                 .OrderByDescending(s => s.Confidence)
                 .ToListAsync();
+        }
+
+        private string[] GetAllowedSymbols()
+        {
+            return (_configuration
+                .GetSection("TradingBot:AllowedSymbols")
+                .Get<string[]>() ?? new[] { "BTCUSDT", "ETHUSDT" })
+                .Where(symbol => !string.IsNullOrWhiteSpace(symbol))
+                .Select(symbol => symbol.Trim().ToUpperInvariant())
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
         }
 
         public async Task<List<Signal>> GetSignalHistoryAsync(int count = 50)
