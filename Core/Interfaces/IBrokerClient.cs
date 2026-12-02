@@ -20,9 +20,10 @@ namespace TradingBot.Core.Interfaces
         Task<decimal> GetAvailableBalanceAsync(string quoteCurrency); // e.g. "USDT" or "ZAR"
 
         // 3. Order Execution
-        Task<string> PlaceMarketOrderAsync(
+        Task<TradeFill> PlaceMarketOrderAsync(
             string symbol, string side, decimal quantity, string clientOrderId);
-        Task<string> PlaceClosingMarketOrderAsync(string symbol, string side, decimal quantity);
+        Task<TradeFill> PlaceClosingMarketOrderAsync(
+            string symbol, string side, decimal quantity);
         Task<string> PlaceLimitOrderAsync(string symbol, string side, decimal quantity, decimal price);
         Task<List<Trade>> GetOpenExchangePositionsAsync();
         Task<string> PlaceOcoOrderAsync(

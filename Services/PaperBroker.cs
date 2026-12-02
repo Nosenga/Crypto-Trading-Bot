@@ -124,7 +124,7 @@ namespace TradingBot.Services
             return Task.FromResult(_paperBalance);
         }
 
-        public async Task<string> PlaceMarketOrderAsync(
+        public async Task<TradeFill> PlaceMarketOrderAsync(
             string symbol, string side, decimal quantity, string clientOrderId)
         {
             try
@@ -150,8 +150,13 @@ namespace TradingBot.Services
 
                 ValidateNotional(symbol, quantity, price);
 
-                var orderId = Guid.NewGuid().ToString();
-                return orderId;
+                var fee = quantity * 0.001m;
+                return new TradeFill(
+                    clientOrderId,
+                    quantity,
+                    price,
+                    fee,
+                    symbol.Replace("USDT", "", StringComparison.OrdinalIgnoreCase));
             }
             catch (OrderRejectedException)
             {
@@ -164,7 +169,7 @@ namespace TradingBot.Services
             }
         }
 
-        public async Task<string> PlaceClosingMarketOrderAsync(
+        public async Task<TradeFill> PlaceClosingMarketOrderAsync(
             string symbol, string side, decimal quantity)
         {
             if (quantity <= 0)
@@ -186,8 +191,9 @@ namespace TradingBot.Services
 
             ValidateNotional(symbol, quantity, price);
 
-            var orderId = Guid.NewGuid().ToString();
-            return orderId;
+            var fee = quantity * price * 0.001m;
+            return new TradeFill(
+                Guid.NewGuid().ToString(), quantity, price, fee, "USDT");
         }
 
         public async Task<string> PlaceLimitOrderAsync(

@@ -185,6 +185,80 @@ public sealed class PendingTradeTests
         Assert.Equal(1, broker.MarketOrderCalls);
     }
 
+    [Fact]
+    public async Task Successful_market_order_records_net_quantity_and_actual_fill_values()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var startingBalance = (await context.Portfolio.SingleAsync()).CurrentBalance;
+        var broker = new TestBroker
+        {
+            MarketOrderFill = new TradeFill(
+                "test-order", 0.001m, 50_100m, 0.000001m, "BTC")
+        };
+        var service = CreateTradingService(context, broker);
+
+        var trade = await service.ExecuteTradeAsync(
+            "BTCUSDT", TradeType.Buy, 0.001m);
+
+        Assert.Equal(0.000999m, trade.Quantity);
+        Assert.Equal(50_100m, trade.EntryPrice);
+        Assert.Equal(50.1m, trade.TotalValue);
+        Assert.Equal(0.0501m, trade.Fees);
+        Assert.Equal(startingBalance - 50.1m,
+            (await context.Portfolio.SingleAsync()).CurrentBalance);
+    }
+
+    [Fact]
+    public async Task Close_trade_uses_actual_fill_price_and_fee()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+        var startingBalance = (await context.Portfolio.SingleAsync()).CurrentBalance;
+        var trade = new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 50_000m,
+            Quantity = 0.999m,
+            TotalValue = 50_000m,
+            Fees = 50m,
+            Status = TradeStatus.Executed,
+            ExecutedAt = DateTime.UtcNow,
+            Notes = "test-order"
+        };
+        context.Trades.Add(trade);
+        await context.SaveChangesAsync();
+
+        var broker = new TestBroker
+        {
+            ClosingOrderFill = new TradeFill(
+                "test-close", 0.999m, 51_000m, 0.01m, "USDT")
+        };
+        var service = CreateTradingService(context, broker);
+        await service.CloseTradeAsync(trade.Id);
+
+        Assert.Equal(TradeStatus.Closed, trade.Status);
+        Assert.Equal(51_000m, trade.ExitPrice);
+        Assert.Equal(50.01m, trade.Fees);
+        Assert.Equal(898.99m, trade.ProfitLoss);
+        Assert.Equal(startingBalance + 50_948.99m,
+            (await context.Portfolio.SingleAsync()).CurrentBalance);
+    }
+
     private static TradingBotService CreateTradingService(
         AppDbContext context, TestBroker broker)
     {
@@ -208,6 +282,8 @@ public sealed class PendingTradeTests
     private sealed class TestBroker : IBrokerClient
     {
         public Exception? MarketOrderException { get; init; }
+        public TradeFill? MarketOrderFill { get; init; }
+        public TradeFill? ClosingOrderFill { get; init; }
         public int MarketOrderCalls { get; private set; }
         public string? LastClientOrderId { get; private set; }
         public object? OrderByClientId { get; init; }
@@ -225,19 +301,21 @@ public sealed class PendingTradeTests
         public Task<decimal> GetAvailableBalanceAsync(string quoteCurrency) =>
             Task.FromResult(1_000_000m);
 
-        public Task<string> PlaceMarketOrderAsync(
+        public Task<TradeFill> PlaceMarketOrderAsync(
             string symbol, string side, decimal quantity, string clientOrderId)
         {
             MarketOrderCalls++;
             LastClientOrderId = clientOrderId;
             return MarketOrderException is null
-                ? Task.FromResult("test-order")
-                : Task.FromException<string>(MarketOrderException);
+                ? Task.FromResult(MarketOrderFill ??
+                    new TradeFill("test-order", quantity, 50_000m, 0m, "USDT"))
+                : Task.FromException<TradeFill>(MarketOrderException);
         }
 
-        public Task<string> PlaceClosingMarketOrderAsync(
+        public Task<TradeFill> PlaceClosingMarketOrderAsync(
             string symbol, string side, decimal quantity) =>
-            Task.FromResult("test-close-order");
+            Task.FromResult(ClosingOrderFill ??
+                new TradeFill("test-close-order", quantity, 50_000m, 0m, "USDT"));
         public Task<string> PlaceLimitOrderAsync(
             string symbol, string side, decimal quantity, decimal price) =>
             Task.FromResult("test-limit-order");
