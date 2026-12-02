@@ -5,7 +5,7 @@
     ViewData["Title"] = "Backtest";
 }
 
-<div class="grid">
+<div class="grid backtest-grid">
     <!-- Backtest Form -->
     <div class="p">
         <header>
@@ -14,7 +14,7 @@
         <div class="bd">
             <form asp-action="Run" method="post">
                 <label>Strategy</label>
-                <select asp-for="StrategyId">
+                <select asp-for="StrategyId" class="form-select">
                     <option value="">Select strategy...</option>
                     @foreach (var s in Model.Strategies)
                     {
@@ -24,11 +24,11 @@
 
                 <div class="sum">
                     <dt>Start Date</dt>
-                    <dd><input asp-for="StartDate" type="date" /></dd>
+                    <dd><input asp-for="StartDate" class="form-control" type="date" /></dd>
                     <dt>End Date</dt>
-                    <dd><input asp-for="EndDate" type="date" /></dd>
+                    <dd><input asp-for="EndDate" class="form-control" type="date" /></dd>
                     <dt>Initial Capital ($)</dt>
-                    <dd><input asp-for="InitialCapital" type="number" /></dd>
+                    <dd><input asp-for="InitialCapital" class="form-control" type="number" /></dd>
                 </div>
 
                 <button type="submit" class="go">

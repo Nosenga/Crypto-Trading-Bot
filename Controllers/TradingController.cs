@@ -15,15 +15,18 @@ namespace TradingBot.Controllers
         private readonly ITradingBotService _tradingService;
         private readonly IMarketDataService _marketService;
         private readonly AppDbContext _context;
+        private readonly IConfiguration _configuration;
 
         public TradingController(
             ITradingBotService tradingService,
             IMarketDataService marketService,
-            AppDbContext context)
+            AppDbContext context,
+            IConfiguration configuration)
         {
             _tradingService = tradingService;
             _marketService = marketService;
             _context = context;
+            _configuration = configuration;
         }
 
         public async Task<IActionResult> Index()
@@ -31,6 +34,9 @@ namespace TradingBot.Controllers
             var portfolio = await _tradingService.GetPortfolioAsync();
             var openTrades = await _tradingService.GetOpenTradesAsync();
             var tradeHistory = await _tradingService.GetTradeHistoryAsync(50);
+            var allowedSymbols = _configuration
+                .GetSection("TradingBot:AllowedSymbols")
+                .Get<string[]>() ?? new[] { "BTCUSDT", "ETHUSDT" };
 
             ViewBag.Portfolio = portfolio;
             ViewBag.OpenTrades = openTrades;
@@ -38,7 +44,11 @@ namespace TradingBot.Controllers
 
             return View(new TradeViewModel
             {
-                AccountBalance = portfolio.CurrentBalance
+                AccountBalance = portfolio.CurrentBalance,
+                AvailableSymbols = allowedSymbols
+                    .Select(symbol => symbol.Trim().ToUpperInvariant())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList()
             });
         }
 

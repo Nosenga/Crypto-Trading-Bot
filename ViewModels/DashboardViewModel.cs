@@ -33,11 +33,7 @@ namespace TradingBot.ViewModels
         public decimal? StopLoss { get; set; }
         public decimal? TakeProfit { get; set; }
         public string? Strategy { get; set; }
-        public List<string> AvailableSymbols { get; set; } = new()
-        {
-            "BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT",
-            "ADAUSDT", "XRPUSDT", "DOTUSDT", "DOGEUSDT"
-        };
+        public List<string> AvailableSymbols { get; set; } = new();
         public decimal CurrentPrice { get; set; }
         public decimal AccountBalance { get; set; }
     }

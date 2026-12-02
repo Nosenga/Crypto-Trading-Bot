@@ -12,21 +12,23 @@ namespace TradingBot.Services
         private readonly IServiceProvider _serviceProvider;
         private readonly IHubContext<TradingHub> _hubContext;
         private readonly ILogger<LivePriceService> _logger;
-
-        private readonly List<string> _symbols = new()
-        {
-            "BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT",
-            "ADAUSDT", "XRPUSDT", "DOTUSDT", "DOGEUSDT"
-        };
+        private readonly List<string> _symbols;
 
         public LivePriceService(
             IServiceProvider serviceProvider,
             IHubContext<TradingHub> hubContext,
-            ILogger<LivePriceService> logger)
+            ILogger<LivePriceService> logger,
+            IConfiguration configuration)
         {
             _serviceProvider = serviceProvider;
             _hubContext = hubContext;
             _logger = logger;
+            _symbols = (configuration
+                .GetSection("TradingBot:AllowedSymbols")
+                .Get<string[]>() ?? new[] { "BTCUSDT", "ETHUSDT" })
+                .Select(symbol => symbol.Trim().ToUpperInvariant())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
 
         // Candle/signal/auto-trade work runs every Nth tick (~15s at a 5s tick

@@ -250,6 +250,27 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
+    public async Task Configured_whitelist_controls_allowed_trade_symbols()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var service = CreateTradingService(
+            context, new TestBroker(), allowedSymbols: new[] { "BTCUSDT" });
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.ExecuteTradeAsync("ETHUSDT", TradeType.Buy, 0.001m));
+
+        Assert.Contains("not in the allowed trading whitelist", exception.Message);
+    }
+
+    [Fact]
     public void Safety_service_activates_kill_switch_from_configuration()
     {
         var configuration = new ConfigurationBuilder()
@@ -431,14 +452,22 @@ public sealed class PendingTradeTests
     private static TradingBotService CreateTradingService(
         AppDbContext context,
         TestBroker broker,
-        TestSafetyService? safety = null)
+        TestSafetyService? safety = null,
+        string[]? allowedSymbols = null)
     {
+        var settings = new Dictionary<string, string?>
+        {
+            ["TradingBot:MaxPositionSize"] = "1000",
+            ["TradingBot:MaxOpenPositions"] = "10"
+        };
+        if (allowedSymbols is not null)
+        {
+            for (var index = 0; index < allowedSymbols.Length; index++)
+                settings[$"TradingBot:AllowedSymbols:{index}"] = allowedSymbols[index];
+        }
+
         var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["TradingBot:MaxPositionSize"] = "1000",
-                ["TradingBot:MaxOpenPositions"] = "10"
-            })
+            .AddInMemoryCollection(settings)
             .Build();
 
         return new TradingBotService(
