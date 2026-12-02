@@ -1,4 +1,5 @@
 using TradingBot.Models;
+using Microsoft.Extensions.Configuration;
 
 namespace TradingBot.Services
 {
@@ -9,6 +10,12 @@ namespace TradingBot.Services
         private volatile bool _armed;
         private DateTime? _at;
         private string? _reason;
+
+        public SafetyService(IConfiguration configuration)
+        {
+            if (configuration.GetValue<bool>("TradingBot:Safety:KillSwitch"))
+                ActivateKillSwitch("Config KillSwitch=true on startup");
+        }
 
         public bool IsArmed
         {

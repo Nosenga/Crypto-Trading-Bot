@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Hosting;  // ← THIS is what brings in BackgroundService
 using TradingBot.Core.Interfaces;
+using TradingBot.Data;
 using TradingBot.Hubs;
 
 namespace TradingBot.Services
@@ -32,6 +33,8 @@ namespace TradingBot.Services
         // rate) rather than every tick, so indicator history builds up as
         // meaningful candles instead of one row every 5 seconds.
         private const int SignalEngineEveryNTicks = 3;
+        private const int PendingTradeResolveEveryNTicks = 3;
+        private const int OcoSyncEveryNTicks = 12;
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -69,6 +72,17 @@ namespace TradingBot.Services
 
                     // Check stop-loss / take-profit
                     await tradingService.CheckStopLossAndTakeProfitAsync();
+                    if (tick % PendingTradeResolveEveryNTicks == 0)
+                        await tradingService.ResolvePendingTradesAsync();
+
+                    if (tick % OcoSyncEveryNTicks == 0)
+                    {
+                        var broker = scope.ServiceProvider
+                            .GetRequiredService<IBrokerClient>();
+                        var db = scope.ServiceProvider
+                            .GetRequiredService<AppDbContext>();
+                        await broker.SyncOpenTradesAsync(db, _logger);
+                    }
 
                     // Update portfolio
                     await tradingService.UpdatePortfolioAsync();

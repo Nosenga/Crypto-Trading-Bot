@@ -5,7 +5,7 @@ using TradingBot.Services;
 
 namespace TradingBot.Hubs
 {
-    // [Authorize] - public prize broadcast
+    [Authorize]
     public class TradingHub : Hub
     {
         private readonly IMarketDataService _marketDataService;

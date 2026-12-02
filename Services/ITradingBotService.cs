@@ -17,6 +17,7 @@ namespace TradingBot.Services
         Task<Portfolio> GetPortfolioAsync();
         Task<Portfolio> UpdatePortfolioAsync();
         Task<bool> CheckStopLossAndTakeProfitAsync();
+        Task ResolvePendingTradesAsync();
         Task<Dictionary<string, object>> GetDashboardStatsAsync();
 
         /// <summary>

@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Threading;
 using Binance.Net.Clients;
 using Binance.Net.Enums;
 using Binance.Net.Objects;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using TradingBot.Core.Interfaces;
@@ -161,7 +163,7 @@ public class BinanceBroker : IBrokerClient
     {
         try
         {
-            using var client = new BinanceClient();
+            using var client = CreateClient();
 
             var result = await client.SpotApi.ExchangeData.GetPriceAsync(symbol);
 
@@ -314,7 +316,8 @@ public class BinanceBroker : IBrokerClient
 
     public async Task<string> PlaceOcoOrderAsync(
         string symbol, string side, decimal quantity,
-        decimal stopPrice, decimal limitPrice)
+        decimal stopPrice, decimal limitPrice,
+        string? clientOrderId = null)
     {
         EnsureLiveOrdersAreEnabled();
 
@@ -358,7 +361,7 @@ public class BinanceBroker : IBrokerClient
                 $"Could not derive a valid stop-limit price for {symbol}.");
         }
 
-        var listClientOrderId =
+        var listClientOrderId = clientOrderId ??
             $"{BotOcoClientOrderIdPrefix}{Guid.NewGuid():N}";
 
         await _rateLimiter.WaitAsync();
@@ -475,8 +478,297 @@ public class BinanceBroker : IBrokerClient
         }
     }
 
-    public Task SyncOpenTradesAsync(AppDbContext db, ILogger logger) =>
-        Task.CompletedTask;
+    public async Task SyncOpenTradesAsync(AppDbContext db, ILogger logger)
+    {
+        var rearmRequests = new List<(Trade Trade, string ClientOrderId)>();
+        var changesSaved = false;
+        await _rateLimiter.WaitAsync();
+        try
+        {
+            using var client = CreateClient();
+            var openTrades = await db.Trades
+                .Where(trade =>
+                    trade.Status == TradeStatus.Executed &&
+                    trade.Notes != null &&
+                    (trade.Notes.Contains("OCO_CLIENT:") ||
+                     trade.Notes.Contains("OCO_REARM_PENDING:")) &&
+                    !trade.Notes.Contains("close="))
+                .ToListAsync();
+
+            foreach (var trade in openTrades)
+            {
+                var rearmMatch = System.Text.RegularExpressions.Regex.Match(
+                    trade.Notes!,
+                    @"OCO_REARM_PENDING:([^| ]+)");
+                if (rearmMatch.Success)
+                {
+                    var rearmClientOrderId = rearmMatch.Groups[1].Value;
+                    var existingOco = await client.SpotApi.Trading.GetOcoOrderAsync(
+                        listClientOrderId: rearmClientOrderId);
+                    if (existingOco.Success)
+                    {
+                        trade.Notes = RemoveNoteValue(
+                            trade.Notes, "OCO_REARM_PENDING");
+                        trade.Notes = SetNoteValue(
+                            trade.Notes, "OCO_CLIENT", rearmClientOrderId);
+                    }
+                    else if (existingOco.Error?.Code == -2013)
+                    {
+                        rearmRequests.Add((trade, rearmClientOrderId));
+                    }
+                    else
+                    {
+                        logger.LogWarning(
+                            "Could not check replacement OCO {ClientOrderId} for trade #{Id}: {Error}",
+                            rearmClientOrderId, trade.Id, existingOco.Error?.Message);
+                    }
+
+                    continue;
+                }
+
+                var ocoMatch = System.Text.RegularExpressions.Regex.Match(
+                    trade.Notes!,
+                    @"OCO_CLIENT:([^| ]+)");
+                if (!ocoMatch.Success)
+                    continue;
+
+                var ocoResult = await client.SpotApi.Trading.GetOcoOrderAsync(
+                    listClientOrderId: ocoMatch.Groups[1].Value);
+                if (!ocoResult.Success)
+                {
+                    logger.LogWarning(
+                        "Could not retrieve OCO for trade #{Id}: {Error}",
+                        trade.Id, ocoResult.Error?.Message);
+                    continue;
+                }
+
+                var filledSell = ocoResult.Data.OrderReports?
+                    .FirstOrDefault(order =>
+                        order.Side == OrderSide.Sell &&
+                        order.QuantityFilled > 0);
+                if (filledSell is null)
+                {
+                    if (ocoResult.Data.ListStatusType == ListStatusType.Done)
+                    {
+                        logger.LogWarning(
+                            "OCO for trade #{Id} completed without a filled sell leg; " +
+                            "leaving the trade open for review",
+                            trade.Id);
+                    }
+                    continue;
+                }
+                if (ocoResult.Data.ListStatusType != ListStatusType.Done &&
+                    filledSell.Status != OrderStatus.Filled)
+                {
+                    continue;
+                }
+
+                var fillsResult = await client.SpotApi.Trading.GetUserTradesAsync(
+                    trade.Symbol,
+                    orderId: filledSell.Id,
+                    startTime: trade.ExecutedAt,
+                    limit: 1000);
+                if (!fillsResult.Success)
+                {
+                    logger.LogWarning(
+                        "Could not retrieve OCO fills for trade #{Id}: {Error}",
+                        trade.Id, fillsResult.Error?.Message);
+                    continue;
+                }
+
+                var fills = fillsResult.Data
+                    .Where(fill =>
+                        fill.OrderListId == ocoResult.Data.Id &&
+                        fill.OrderId == filledSell.Id &&
+                        !fill.IsBuyer)
+                    .ToList();
+                var executedQuantity = fills.Sum(fill => fill.Quantity);
+                if (executedQuantity <= 0)
+                    continue;
+
+                var quoteValue = fills.Sum(fill => fill.QuoteQuantity);
+                if (quoteValue <= 0)
+                    quoteValue = fills.Sum(fill => fill.Quantity * fill.Price);
+
+                var exitPrice = quoteValue / executedQuantity;
+                decimal exitFee = 0m;
+                decimal quoteExitFee = 0m;
+                foreach (var fill in fills)
+                {
+                    exitFee += await GetFeeInQuoteAsync(
+                        trade.Symbol, fill.FeeAsset, fill.Fee, fill.Price, logger);
+                    if (string.Equals(
+                        fill.FeeAsset, "USDT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        quoteExitFee += fill.Fee;
+                    }
+                }
+                var closedAt = fills.Max(fill => fill.Timestamp);
+
+                var currentQuantity = trade.Quantity;
+                if (executedQuantity > currentQuantity)
+                {
+                    logger.LogError(
+                        "OCO fill quantity {FilledQuantity} exceeds remaining trade quantity " +
+                        "{TradeQuantity} for trade #{Id}; leaving it unchanged",
+                        executedQuantity, currentQuantity, trade.Id);
+                    continue;
+                }
+
+                var currentCostBasis = trade.TotalValue ??
+                    trade.EntryPrice * currentQuantity;
+                var previousExitFees = ReadNoteDecimal(
+                    trade.Notes, "OCO_EXIT_FEE_TOTAL", 0m);
+                var remainingEntryFees = ReadNoteDecimal(
+                    trade.Notes,
+                    "OCO_ENTRY_FEE_REMAINING",
+                    Math.Max(trade.Fees - previousExitFees, 0m));
+                var soldRatio = executedQuantity / currentQuantity;
+                var allocatedCost = currentCostBasis * soldRatio;
+                var allocatedEntryFees = remainingEntryFees * soldRatio;
+                var partialProfitLoss =
+                    quoteValue - allocatedCost - allocatedEntryFees - exitFee;
+                var remainingQuantity = currentQuantity - executedQuantity;
+                var totalClosedQuantity = ReadNoteDecimal(
+                    trade.Notes, "OCO_CLOSED_QTY_TOTAL", 0m) + executedQuantity;
+                var totalClosedQuote = ReadNoteDecimal(
+                    trade.Notes, "OCO_CLOSED_QUOTE_TOTAL", 0m) + quoteValue;
+                var totalClosedCost = ReadNoteDecimal(
+                    trade.Notes, "OCO_CLOSED_COST_TOTAL", 0m) + allocatedCost;
+
+                trade.ExitPrice = exitPrice;
+                trade.ProfitLoss = (trade.ProfitLoss ?? 0m) + partialProfitLoss;
+                trade.Fees += exitFee;
+                trade.Notes = SetNoteValue(
+                    trade.Notes, "OCO_ENTRY_FEE_REMAINING",
+                    (remainingEntryFees - allocatedEntryFees)
+                        .ToString(CultureInfo.InvariantCulture));
+                trade.Notes = SetNoteValue(
+                    trade.Notes, "OCO_EXIT_FEE_TOTAL",
+                    (previousExitFees + exitFee)
+                        .ToString(CultureInfo.InvariantCulture));
+                trade.Notes = SetNoteValue(
+                    trade.Notes, "OCO_CLOSED_QTY_TOTAL",
+                    totalClosedQuantity.ToString(CultureInfo.InvariantCulture));
+                trade.Notes = SetNoteValue(
+                    trade.Notes, "OCO_CLOSED_QUOTE_TOTAL",
+                    totalClosedQuote.ToString(CultureInfo.InvariantCulture));
+                trade.Notes = SetNoteValue(
+                    trade.Notes, "OCO_CLOSED_COST_TOTAL",
+                    totalClosedCost.ToString(CultureInfo.InvariantCulture));
+                trade.ExitPrice = totalClosedQuote / totalClosedQuantity;
+
+                var isClosed = remainingQuantity <= 0m;
+                if (isClosed)
+                {
+                    trade.Status = TradeStatus.Closed;
+                    trade.ClosedAt = closedAt;
+                    trade.Quantity = totalClosedQuantity;
+                    trade.TotalValue = totalClosedCost;
+                    trade.Notes =
+                        $"{trade.Notes} | close={filledSell.Id} (Synced)";
+                }
+                else
+                {
+                    trade.Quantity = remainingQuantity;
+                    trade.TotalValue = currentCostBasis - allocatedCost;
+                    var replacementClientOrderId =
+                        $"{BotOcoClientOrderIdPrefix}{Guid.NewGuid():N}";
+                    trade.Notes = RemoveNoteValue(
+                        trade.Notes, "OCO_CLIENT");
+                    trade.Notes = SetNoteValue(
+                        trade.Notes, "OCO_REARM_PENDING",
+                        replacementClientOrderId);
+                    rearmRequests.Add((trade, replacementClientOrderId));
+                }
+
+                var portfolio = await db.Portfolio.FirstOrDefaultAsync();
+                if (portfolio is not null)
+                {
+                    portfolio.CurrentBalance += quoteValue - quoteExitFee;
+                    portfolio.RealizedPnL += partialProfitLoss;
+                    if (isClosed)
+                        portfolio.TotalTrades++;
+                    if (isClosed && trade.ProfitLoss > 0)
+                        portfolio.WinningTrades++;
+                    else if (isClosed && trade.ProfitLoss < 0)
+                        portfolio.LosingTrades++;
+                    portfolio.LastUpdated = DateTime.UtcNow;
+                }
+
+                if (!string.IsNullOrEmpty(trade.Strategy))
+                {
+                    var strategy = await db.Strategies.FirstOrDefaultAsync(
+                        item => item.Name == trade.Strategy);
+                    if (strategy is not null)
+                    {
+                        if (isClosed)
+                            strategy.TotalTrades++;
+                        if (isClosed && trade.ProfitLoss > 0)
+                            strategy.WinningTrades++;
+                        else if (isClosed && trade.ProfitLoss < 0)
+                            strategy.LosingTrades++;
+                        strategy.TotalProfitLoss += partialProfitLoss;
+                        strategy.LastExecutedAt = DateTime.UtcNow;
+                    }
+                }
+
+                logger.LogInformation(
+                    "OCO fill synced for trade #{Id} ({Symbol}): {FilledQuantity} sold, " +
+                    "{RemainingQuantity} remaining",
+                    trade.Id, trade.Symbol, executedQuantity, remainingQuantity);
+            }
+
+            await db.SaveChangesAsync();
+            changesSaved = true;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to sync open trades with Binance");
+        }
+        finally
+        {
+            _rateLimiter.Release();
+        }
+
+        if (!changesSaved)
+            return;
+
+        foreach (var (trade, clientOrderId) in rearmRequests)
+        {
+            if (trade.StopLoss is not > 0 || trade.TakeProfit is not > 0)
+            {
+                logger.LogCritical(
+                    "Trade #{Id} ({Symbol}) has no valid stop/take-profit prices; " +
+                    "its remaining quantity is not protected",
+                    trade.Id, trade.Symbol);
+                continue;
+            }
+
+            try
+            {
+                var placedClientOrderId = await PlaceOcoOrderAsync(
+                    trade.Symbol,
+                    "SELL",
+                    trade.Quantity,
+                    trade.StopLoss.Value,
+                    trade.TakeProfit.Value,
+                    clientOrderId);
+                trade.Notes = RemoveNoteValue(
+                    trade.Notes, "OCO_REARM_PENDING");
+                trade.Notes = SetNoteValue(
+                    trade.Notes, "OCO_CLIENT", placedClientOrderId);
+                await db.SaveChangesAsync();
+            }
+            catch (Exception ex)
+            {
+                logger.LogCritical(
+                    ex,
+                    "Could not re-place OCO protection for remaining trade #{Id} ({Symbol})",
+                    trade.Id, trade.Symbol);
+            }
+        }
+    }
 
     public async Task<bool> CancelOcoAsync(
         string symbol, string listClientOrderId)
@@ -513,66 +805,84 @@ public class BinanceBroker : IBrokerClient
         }
     }
 
-    public Task<string> PlaceMarketOrderAsync(
-        string symbol,
-        string side,
-        decimal quantity) =>
-        PlaceMarketOrderAsyncCoreAsync(
-            symbol, side, quantity, allowWhenKillSwitchActive: false);
-
-    public Task<string> PlaceClosingMarketOrderAsync(
-        string symbol,
-        string side,
-        decimal quantity) =>
-        PlaceMarketOrderAsyncCoreAsync(
-            symbol, side, quantity, allowWhenKillSwitchActive: true);
-
-    private async Task<string> PlaceMarketOrderAsyncCoreAsync(
+    public Task<TradeFill> PlaceMarketOrderAsync(
         string symbol,
         string side,
         decimal quantity,
+        string clientOrderId) =>
+        PlaceMarketOrderAsyncCoreAsync(
+            symbol, side, quantity, clientOrderId,
+            allowWhenKillSwitchActive: false);
+
+    public Task<TradeFill> PlaceClosingMarketOrderAsync(
+        string symbol,
+        string side,
+        decimal quantity) =>
+        PlaceMarketOrderAsyncCoreAsync(
+            symbol, side, quantity, $"TB-{Guid.NewGuid():N}",
+            allowWhenKillSwitchActive: true);
+
+    private async Task<TradeFill> PlaceMarketOrderAsyncCoreAsync(
+        string symbol,
+        string side,
+        decimal quantity,
+        string clientOrderId,
         bool allowWhenKillSwitchActive)
     {
-        EnsureLiveOrdersAreEnabled();
-
-        if (quantity <= 0)
-            throw new ArgumentOutOfRangeException(
-                nameof(quantity),
-                "Order quantity must be greater than zero.");
-
-        var orderSide = ParseOrderSide(side);
-
-        await EnsureFiltersLoadedAsync(symbol);
-        var roundedQuantity = RoundQuantity(symbol, quantity);
-        if (allowWhenKillSwitchActive && roundedQuantity != quantity)
-            throw new InvalidOperationException(
-                $"Order quantity for {symbol} is not aligned with the exchange step size; " +
-                $"rounded-down quantity would be {roundedQuantity}.");
-        quantity = roundedQuantity;
-        if (quantity <= 0)
-            throw new InvalidOperationException(
-                $"Quantity too small after rounding for {symbol}.");
-
-        var currentPrice = await GetCurrentPriceAsync(symbol);
-        if (currentPrice <= 0)
-            throw new InvalidOperationException(
-                $"Could not determine a valid current price for {symbol}.");
-
-        ValidateNotional(symbol, quantity, currentPrice);
-
-        // Optional pre-check for BUY orders on USDT pairs.
-        // Binance still performs the authoritative balance and trade-rule checks.
-        if (orderSide == OrderSide.Buy && symbol.EndsWith("USDT", StringComparison.OrdinalIgnoreCase))
+        OrderSide orderSide;
+        decimal currentPrice;
+        try
         {
-            var estimatedCost = quantity * currentPrice;
-            var availableUsdt = await GetAvailableBalanceAsync("USDT");
+            EnsureLiveOrdersAreEnabled();
 
-            if (availableUsdt < estimatedCost)
-            {
+            if (quantity <= 0)
+                throw new ArgumentOutOfRangeException(
+                    nameof(quantity),
+                    "Order quantity must be greater than zero.");
+
+            orderSide = ParseOrderSide(side);
+
+            await EnsureFiltersLoadedAsync(symbol);
+            var roundedQuantity = RoundQuantity(symbol, quantity);
+            if (allowWhenKillSwitchActive && roundedQuantity != quantity)
                 throw new InvalidOperationException(
-                    $"Insufficient USDT balance. Estimated required: {estimatedCost:F8}; " +
-                    $"available: {availableUsdt:F8}.");
+                    $"Order quantity for {symbol} is not aligned with the exchange step size; " +
+                    $"rounded-down quantity would be {roundedQuantity}.");
+            quantity = roundedQuantity;
+            if (quantity <= 0)
+                throw new InvalidOperationException(
+                    $"Quantity too small after rounding for {symbol}.");
+
+            currentPrice = await GetCurrentPriceAsync(symbol);
+            if (currentPrice <= 0)
+                throw new InvalidOperationException(
+                    $"Could not determine a valid current price for {symbol}.");
+
+            ValidateNotional(symbol, quantity, currentPrice);
+
+            // Optional pre-check for BUY orders on USDT pairs.
+            // Binance still performs the authoritative balance and trade-rule checks.
+            if (orderSide == OrderSide.Buy && symbol.EndsWith("USDT", StringComparison.OrdinalIgnoreCase))
+            {
+                var estimatedCost = quantity * currentPrice;
+                var availableUsdt = await GetAvailableBalanceAsync("USDT");
+
+                if (availableUsdt < estimatedCost)
+                {
+                    throw new InvalidOperationException(
+                        $"Insufficient USDT balance. Estimated required: {estimatedCost:F8}; " +
+                        $"available: {availableUsdt:F8}.");
+                }
             }
+        }
+        catch (OrderRejectedException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Nothing has been sent yet, so this is a definite rejection.
+            throw new OrderRejectedException(ex.Message, ex);
         }
 
         await _rateLimiter.WaitAsync();
@@ -580,7 +890,7 @@ public class BinanceBroker : IBrokerClient
         try
         {
             if (_safety.IsKillSwitchActive && !allowWhenKillSwitchActive)
-                throw new InvalidOperationException(
+                throw new OrderRejectedException(
                     $"Kill switch is active: {_safety.KillSwitchReason ?? "operator panic stop"}");
 
             using var client = CreateClient();
@@ -590,17 +900,40 @@ public class BinanceBroker : IBrokerClient
                 symbol,
                 orderSide,
                 SpotOrderType.Market,
-                quantity: quantity);
+                quantity: quantity,
+                newClientOrderId: clientOrderId,
+                orderResponseType: OrderResponseType.Full);
+            var attempts = 0;
+            while (!result.Success &&
+                   (result.Error?.Code == -1003 || result.Error?.Code == 418) &&
+                   attempts < 2)
+            {
+                attempts++;
+                await HandleRateLimitAsync(result.Error, attempts);
+                result = await client.SpotApi.Trading.PlaceOrderAsync(
+                    symbol,
+                    orderSide,
+                    SpotOrderType.Market,
+                    quantity: quantity,
+                    newClientOrderId: clientOrderId,
+                    orderResponseType: OrderResponseType.Full);
+            }
 
             if (!result.Success)
             {
                 _logger.LogWarning(
-                    "Binance market order for {Symbol} was rejected: {Error}",
+                    "Binance market order for {Symbol} failed: {Error}",
                     symbol,
                     result.Error?.Message);
 
-                throw new InvalidOperationException(
-                    $"Binance rejected the market order: {result.Error?.Message}");
+                var message = $"Binance rejected the market order: {result.Error?.Message}";
+
+                // -1006 / -1007 (or no code at all) mean "execution status unknown".
+                // Any other error code is a definite rejection.
+                if (result.Error?.Code is null or -1006 or -1007)
+                    throw new OrderOutcomeUnknownException(message);
+
+                throw new OrderRejectedException(message);
             }
 
             var orderId = result.Data.Id.ToString();
@@ -612,7 +945,23 @@ public class BinanceBroker : IBrokerClient
                 orderId,
                 symbol);
 
-            return orderId;
+            var totalFee = result.Data.Trades?.Sum(fill => fill.Fee) ?? 0m;
+            var feeAsset = result.Data.Trades?.FirstOrDefault()?.FeeAsset ??
+                symbol.Replace("USDT", "", StringComparison.OrdinalIgnoreCase);
+            return new TradeFill(
+                orderId,
+                result.Data.QuantityFilled,
+                result.Data.AverageFillPrice ?? currentPrice,
+                totalFee,
+                feeAsset);
+        }
+        catch (Exception ex) when (ex is not OrderRejectedException &&
+                                   ex is not OrderOutcomeUnknownException)
+        {
+            // Timeout, dropped connection, or anything unclassified once the request
+            // may have left the process: assume the order MAY exist.
+            throw new OrderOutcomeUnknownException(
+                $"Could not confirm whether the {symbol} market order was sent: {ex.Message}", ex);
         }
         finally
         {
@@ -718,7 +1067,7 @@ public class BinanceBroker : IBrokerClient
     {
         try
         {
-            using var client = new BinanceClient();
+            using var client = CreateClient();
 
             var interval = timeframe.ToLowerInvariant() switch
             {
@@ -865,6 +1214,68 @@ public class BinanceBroker : IBrokerClient
         }
     }
 
+    public async Task<TradeFill?> GetOrderByClientIdAsync(
+        string symbol, string clientOrderId)
+    {
+        await _rateLimiter.WaitAsync();
+        try
+        {
+            using var client = CreateClient();
+            var result = await client.SpotApi.Trading.GetOrderAsync(
+                symbol, origClientOrderId: clientOrderId);
+            if (!result.Success)
+            {
+                if (result.Error?.Code == -2013)
+                    return null;
+
+                throw new InvalidOperationException(
+                    $"Binance could not retrieve order {clientOrderId}: " +
+                    $"{result.Error?.Message}");
+            }
+
+            if (result.Data.Status != OrderStatus.Filled)
+            {
+                throw new InvalidOperationException(
+                    $"Binance order {clientOrderId} is not fully filled " +
+                    $"(status {result.Data.Status}); it remains pending.");
+            }
+
+            var fillsResult = await client.SpotApi.Trading.GetUserTradesAsync(
+                symbol,
+                orderId: result.Data.Id,
+                startTime: result.Data.CreateTime,
+                limit: 1000);
+            if (!fillsResult.Success)
+            {
+                throw new InvalidOperationException(
+                    $"Binance could not retrieve fills for order {clientOrderId}: " +
+                    $"{fillsResult.Error?.Message}");
+            }
+
+            var fills = fillsResult.Data
+                .Where(fill => fill.OrderId == result.Data.Id)
+                .ToList();
+            var executedQuantity = fills.Sum(fill => fill.Quantity);
+            var quoteValue = fills.Sum(fill => fill.QuoteQuantity);
+            if (executedQuantity <= 0 || quoteValue <= 0)
+            {
+                throw new InvalidOperationException(
+                    $"Binance returned no usable fills for completed order {clientOrderId}.");
+            }
+
+            return new TradeFill(
+                result.Data.Id.ToString(),
+                executedQuantity,
+                quoteValue / executedQuantity,
+                fills.Sum(fill => fill.Fee),
+                fills.First().FeeAsset);
+        }
+        finally
+        {
+            _rateLimiter.Release();
+        }
+    }
+
     private static OrderSide ParseOrderSide(string side)
     {
         if (side.Equals("BUY", StringComparison.OrdinalIgnoreCase))
@@ -876,6 +1287,101 @@ public class BinanceBroker : IBrokerClient
         throw new ArgumentException(
             "Order side must be either BUY or SELL.",
             nameof(side));
+    }
+
+    private async Task<decimal> GetFeeInQuoteAsync(
+        string symbol,
+        string feeAsset,
+        decimal fee,
+        decimal fillPrice,
+        ILogger logger)
+    {
+        if (string.Equals(feeAsset, "USDT", StringComparison.OrdinalIgnoreCase))
+            return fee;
+
+        var baseAsset = symbol.EndsWith(
+            "USDT", StringComparison.OrdinalIgnoreCase)
+            ? symbol[..^4]
+            : string.Empty;
+        if (string.Equals(feeAsset, baseAsset, StringComparison.OrdinalIgnoreCase))
+            return fee * fillPrice;
+
+        try
+        {
+            var feeAssetPrice = await GetCurrentPriceAsync($"{feeAsset}USDT");
+            if (feeAssetPrice > 0)
+                return fee * feeAssetPrice;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Could not convert {FeeAsset} commission to USDT for {Symbol}",
+                feeAsset, symbol);
+        }
+
+        logger.LogWarning(
+            "Could not convert {FeeAsset} commission to USDT for {Symbol}; " +
+            "recording the fee amount without conversion",
+            feeAsset, symbol);
+        return fee;
+    }
+
+    private static decimal ReadNoteDecimal(
+        string? notes, string key, decimal defaultValue)
+    {
+        if (string.IsNullOrEmpty(notes))
+            return defaultValue;
+
+        var match = System.Text.RegularExpressions.Regex.Match(
+            notes, $@"{System.Text.RegularExpressions.Regex.Escape(key)}:([^| ]+)");
+        return match.Success &&
+               decimal.TryParse(
+                   match.Groups[1].Value,
+                   NumberStyles.Number,
+                   CultureInfo.InvariantCulture,
+                   out var value)
+            ? value
+            : defaultValue;
+    }
+
+    private static string SetNoteValue(
+        string? notes, string key, string value)
+    {
+        var marker = $"{key}:{value}";
+        if (string.IsNullOrEmpty(notes))
+            return marker;
+
+        var pattern =
+            $@"{System.Text.RegularExpressions.Regex.Escape(key)}:[^| ]+";
+        var regex = new System.Text.RegularExpressions.Regex(pattern);
+        return regex.IsMatch(notes)
+            ? regex.Replace(notes, marker, 1)
+            : $"{notes} | {marker}";
+    }
+
+    private static string RemoveNoteValue(string? notes, string key)
+    {
+        if (string.IsNullOrEmpty(notes))
+            return string.Empty;
+
+        var pattern =
+            $@"(?:^|\s*\|\s*){System.Text.RegularExpressions.Regex.Escape(key)}:[^| ]+";
+        return System.Text.RegularExpressions.Regex.Replace(notes, pattern, "")
+            .Trim(' ', '|');
+    }
+
+    private async Task HandleRateLimitAsync(
+        CryptoExchange.Net.Objects.Error? error, int attempt)
+    {
+        if (error is null || (error.Code != -1003 && error.Code != 418))
+            return;
+
+        _logger.LogCritical(
+            "Binance rate limit hit with code {Code}; backing off before retry",
+            error.Code);
+        var delay = TimeSpan.FromSeconds(Math.Pow(2, Math.Min(attempt, 5)));
+        await Task.Delay(delay);
     }
 
     private void EnsureLiveOrdersAreEnabled()

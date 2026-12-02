@@ -124,35 +124,52 @@ namespace TradingBot.Services
             return Task.FromResult(_paperBalance);
         }
 
-        public async Task<string> PlaceMarketOrderAsync(
-            string symbol, string side, decimal quantity)
+        public async Task<TradeFill> PlaceMarketOrderAsync(
+            string symbol, string side, decimal quantity, string clientOrderId)
         {
-            if (_safety.IsKillSwitchActive)
-                throw new InvalidOperationException(
-                    $"Kill switch is active: {_safety.KillSwitchReason ?? "operator panic stop"}");
+            try
+            {
+                if (_safety.IsKillSwitchActive)
+                    throw new InvalidOperationException(
+                        $"Kill switch is active: {_safety.KillSwitchReason ?? "operator panic stop"}");
 
-            if (quantity <= 0)
-                throw new ArgumentOutOfRangeException(
-                    nameof(quantity), "Order quantity must be greater than zero.");
+                if (quantity <= 0)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(quantity), "Order quantity must be greater than zero.");
 
-            await EnsureFiltersLoadedAsync(symbol);
-            quantity = RoundQuantity(symbol, quantity);
-            if (quantity <= 0)
-                throw new InvalidOperationException(
-                    $"Quantity too small after rounding for {symbol}.");
+                await EnsureFiltersLoadedAsync(symbol);
+                quantity = RoundQuantity(symbol, quantity);
+                if (quantity <= 0)
+                    throw new InvalidOperationException(
+                        $"Quantity too small after rounding for {symbol}.");
 
-            var price = await GetCurrentPriceAsync(symbol);
-            if (price <= 0)
-                throw new InvalidOperationException(
-                    $"Could not determine a valid current price for {symbol}.");
+                var price = await GetCurrentPriceAsync(symbol);
+                if (price <= 0)
+                    throw new InvalidOperationException(
+                        $"Could not determine a valid current price for {symbol}.");
 
-            ValidateNotional(symbol, quantity, price);
+                ValidateNotional(symbol, quantity, price);
 
-            var orderId = Guid.NewGuid().ToString();
-            return orderId;
+                var fee = quantity * 0.001m;
+                return new TradeFill(
+                    clientOrderId,
+                    quantity,
+                    price,
+                    fee,
+                    symbol.Replace("USDT", "", StringComparison.OrdinalIgnoreCase));
+            }
+            catch (OrderRejectedException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Paper orders never leave the process, so any failure is a rejection.
+                throw new OrderRejectedException(ex.Message, ex);
+            }
         }
 
-        public async Task<string> PlaceClosingMarketOrderAsync(
+        public async Task<TradeFill> PlaceClosingMarketOrderAsync(
             string symbol, string side, decimal quantity)
         {
             if (quantity <= 0)
@@ -174,8 +191,9 @@ namespace TradingBot.Services
 
             ValidateNotional(symbol, quantity, price);
 
-            var orderId = Guid.NewGuid().ToString();
-            return orderId;
+            var fee = quantity * price * 0.001m;
+            return new TradeFill(
+                Guid.NewGuid().ToString(), quantity, price, fee, "USDT");
         }
 
         public async Task<string> PlaceLimitOrderAsync(
@@ -210,13 +228,14 @@ namespace TradingBot.Services
 
         public Task<string> PlaceOcoOrderAsync(
             string symbol, string side, decimal quantity,
-            decimal stopPrice, decimal limitPrice)
+            decimal stopPrice, decimal limitPrice,
+            string? clientOrderId = null)
         {
             if (_safety.IsKillSwitchActive)
                 throw new InvalidOperationException(
                     $"Kill switch is active: {_safety.KillSwitchReason ?? "operator panic stop"}");
 
-            return Task.FromResult($"PAPER_OCO_{Guid.NewGuid()}");
+            return Task.FromResult(clientOrderId ?? $"PAPER_OCO_{Guid.NewGuid()}");
         }
 
         public Task SyncOpenTradesAsync(AppDbContext db, ILogger logger) =>
@@ -242,5 +261,9 @@ namespace TradingBot.Services
                 Price = 0m
             });
         }
+
+        public Task<TradeFill?> GetOrderByClientIdAsync(
+            string symbol, string clientOrderId) =>
+            Task.FromResult<TradeFill?>(null);
     }
 }

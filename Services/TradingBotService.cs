@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using TradingBot.Data;
@@ -10,6 +11,13 @@ namespace TradingBot.Services
     {
         private const string ShadowModeTradeMarker = "SHADOW_MODE";
         private static readonly SemaphoreSlim _tradeLock = new(1, 1);
+        private static readonly HashSet<string> AllowedSymbols = new(
+            new[]
+            {
+                "BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT",
+                "ADAUSDT", "XRPUSDT", "DOTUSDT", "DOGEUSDT"
+            },
+            StringComparer.OrdinalIgnoreCase);
 
         private readonly AppDbContext _context;
         private readonly IMarketDataService _marketDataService;
@@ -54,11 +62,77 @@ namespace TradingBot.Services
             }
         }
 
+        private static string Truncate(string s, int max = 450) =>
+            s.Length <= max ? s : s[..max];
+
+        private static decimal ReadNoteDecimal(
+            string? notes, string key, decimal defaultValue)
+        {
+            if (string.IsNullOrEmpty(notes))
+                return defaultValue;
+
+            var match = System.Text.RegularExpressions.Regex.Match(
+                notes, $@"{System.Text.RegularExpressions.Regex.Escape(key)}:([^| ]+)");
+            return match.Success &&
+                   decimal.TryParse(
+                       match.Groups[1].Value,
+                       NumberStyles.Number,
+                       CultureInfo.InvariantCulture,
+                       out var value)
+                ? value
+                : defaultValue;
+        }
+
+        private async Task<decimal> GetFeeInQuoteAsync(
+            TradeFill fill, string symbol)
+        {
+            if (string.Equals(fill.FeeAsset, "USDT", StringComparison.OrdinalIgnoreCase))
+                return fill.Fee;
+
+            var baseAsset = symbol.EndsWith(
+                "USDT", StringComparison.OrdinalIgnoreCase)
+                ? symbol[..^4]
+                : string.Empty;
+            if (string.Equals(
+                fill.FeeAsset, baseAsset, StringComparison.OrdinalIgnoreCase))
+            {
+                return fill.Fee * fill.AveragePrice;
+            }
+
+            try
+            {
+                var feeAssetPrice = await _brokerClient.GetCurrentPriceAsync(
+                    $"{fill.FeeAsset}USDT");
+                if (feeAssetPrice > 0)
+                    return fill.Fee * feeAssetPrice;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Could not convert {FeeAsset} commission to USDT for {Symbol}",
+                    fill.FeeAsset, symbol);
+            }
+
+            _logger.LogWarning(
+                "Could not convert {FeeAsset} commission to USDT for {Symbol}; " +
+                "recording the fee amount without conversion",
+                fill.FeeAsset, symbol);
+            return fill.Fee;
+        }
+
         private async Task<Trade> ExecuteTradeCoreAsync(
             string symbol, TradeType type, decimal quantity,
             string? strategy, decimal? stopLoss, decimal? takeProfit,
             double confidence, string? signalSource)
         {
+            if (!AllowedSymbols.Contains(symbol))
+            {
+                throw new InvalidOperationException(
+                    $"Symbol {symbol} is not in the allowed trading whitelist.");
+            }
+            symbol = symbol.ToUpperInvariant();
+
             // Kill switch blocks all order paths, including manual trades.
             if (_safety.IsKillSwitchActive)
             {
@@ -110,6 +184,7 @@ namespace TradingBot.Services
             var portfolio = await GetPortfolioAsync();
             var totalCost = quantity * currentPrice;
             var entryFee = totalCost * FeeRate;
+            var recordedEntryFee = entryFee;
 
             // Validate balance for buy trades, including the entry fee.
             if (type == TradeType.Buy &&
@@ -141,6 +216,7 @@ namespace TradingBot.Services
             // Persist a pending record before sending an order so a process
             // failure cannot leave an exchange position with no local record.
             var isShadowTrade = !_safety.IsArmed;
+            var clientOrderId = $"TB-{Guid.NewGuid():N}";
             var trade = new Trade
             {
                 Symbol = symbol,
@@ -155,7 +231,9 @@ namespace TradingBot.Services
                 ExecutedAt = DateTime.UtcNow,
                 Confidence = confidence,
                 SignalSource = signalSource,
-                Notes = isShadowTrade ? ShadowModeTradeMarker : "PENDING"
+                Notes = isShadowTrade
+                    ? ShadowModeTradeMarker
+                    : $"CLIENT:{clientOrderId}"
             };
 
             _context.Trades.Add(trade);
@@ -171,13 +249,64 @@ namespace TradingBot.Services
             {
                 try
                 {
-                    var brokerOrderId = await _brokerClient.PlaceMarketOrderAsync(
-                        symbol, "BUY", quantity);
-                    trade.Notes = brokerOrderId;
+                    await _context.SaveChangesAsync();
+                    var fill = await _brokerClient.PlaceMarketOrderAsync(
+                        symbol, "BUY", quantity, clientOrderId);
+                    var baseAsset = symbol.EndsWith(
+                        "USDT", StringComparison.OrdinalIgnoreCase)
+                        ? symbol[..^4]
+                        : string.Empty;
+                    var baseFee = string.Equals(
+                        fill.FeeAsset, baseAsset,
+                        StringComparison.OrdinalIgnoreCase)
+                        ? fill.Fee
+                        : 0m;
+
+                    quantity = fill.ExecutedQuantity - baseFee;
+                    if (quantity <= 0)
+                    {
+                        throw new InvalidOperationException(
+                            $"The filled {symbol} quantity is not positive after fees.");
+                    }
+
+                    currentPrice = fill.AveragePrice;
+                    totalCost = fill.ExecutedQuantity * currentPrice;
+                    entryFee = string.Equals(
+                        fill.FeeAsset, "USDT",
+                        StringComparison.OrdinalIgnoreCase)
+                        ? fill.Fee
+                        : 0m;
+                    recordedEntryFee = await GetFeeInQuoteAsync(fill, symbol);
+
+                    trade.Notes = fill.OrderId;
+                    trade.Quantity = quantity;
+                    trade.EntryPrice = currentPrice;
+                    trade.Fees = recordedEntryFee;
+                    trade.TotalValue = totalCost;
+                }
+                catch (OrderRejectedException ex)
+                {
+                    // Definite rejection: nothing reached the exchange, so there is
+                    // nothing to reconcile. Cancel the row so it neither holds an
+                    // open-position slot nor lingers as "pending".
+                    trade.Status = TradeStatus.Cancelled;
+                    trade.ExecutedAt = null;
+                    trade.Notes = Truncate($"REJECTED: {ex.Message}");
+                    await _context.SaveChangesAsync();
+                    _logger.LogWarning(
+                        ex,
+                        "Broker rejected the order for trade #{TradeId} {Symbol}",
+                        trade.Id,
+                        symbol);
+                    throw new InvalidOperationException(
+                        $"Broker rejected the order: {ex.Message}", ex);
                 }
                 catch (Exception ex)
                 {
-                    trade.Notes = $"PENDING_RECONCILIATION: {ex.Message}";
+                    // Outcome unknown (timeout, lost response, or anything unclassified).
+                    // The order may exist on the exchange, so the row stays Pending.
+                    trade.Notes = Truncate(
+                        $"CLIENT:{clientOrderId} | PENDING_RECONCILIATION: {ex.Message}");
                     await _context.SaveChangesAsync();
                     _logger.LogCritical(
                         ex,
@@ -191,7 +320,7 @@ namespace TradingBot.Services
                 }
             }
 
-            trade.Fees = entryFee;
+            trade.Fees = recordedEntryFee;
             trade.Status = TradeStatus.Executed;
 
             // CurrentBalance is actual cash; realized P&L is reported
@@ -333,12 +462,13 @@ namespace TradingBot.Services
                 }
             }
 
-            string? closeOrderId;
+            TradeFill closeFill;
             var isShadowTrade = trade.Notes?.StartsWith(
                 ShadowModeTradeMarker, StringComparison.Ordinal) == true;
             if (isShadowTrade)
             {
-                closeOrderId = ShadowModeTradeMarker;
+                closeFill = new TradeFill(
+                    ShadowModeTradeMarker, trade.Quantity, currentPrice, 0m, "USDT");
                 _logger.LogInformation(
                     "[Shadow Mode] Would have sold {Quantity} {Symbol}",
                     trade.Quantity, trade.Symbol);
@@ -347,7 +477,7 @@ namespace TradingBot.Services
             {
                 try
                 {
-                    closeOrderId = await _brokerClient.PlaceClosingMarketOrderAsync(
+                    closeFill = await _brokerClient.PlaceClosingMarketOrderAsync(
                         trade.Symbol, closeSide, trade.Quantity);
                 }
                 catch (Exception ex)
@@ -360,29 +490,60 @@ namespace TradingBot.Services
                 }
             }
 
-            trade.ExitPrice = currentPrice;
-            trade.ClosedAt = DateTime.UtcNow;
-            // Phase 0: record the close order id so it can be reconciled later.
-            trade.Notes = string.IsNullOrEmpty(trade.Notes)
-                ? closeOrderId
-                : $"{trade.Notes} | close={closeOrderId}";
+            if (closeFill.ExecutedQuantity <= 0)
+            {
+                throw new InvalidOperationException(
+                    $"The close order for trade #{trade.Id} returned no executed quantity.");
+            }
 
-            var exitValue = trade.Quantity * currentPrice;
-            var exitFee = exitValue * FeeRate;
+            var exitValue = closeFill.ExecutedQuantity * closeFill.AveragePrice;
+            var exitFee = await GetFeeInQuoteAsync(closeFill, trade.Symbol);
+            var entryValue = trade.TotalValue ??
+                trade.EntryPrice * trade.Quantity;
+            var previousExitFees = ReadNoteDecimal(
+                trade.Notes, "OCO_EXIT_FEE_TOTAL", 0m);
+            var remainingEntryFees = ReadNoteDecimal(
+                trade.Notes,
+                "OCO_ENTRY_FEE_REMAINING",
+                Math.Max(trade.Fees - previousExitFees, 0m));
+            var quoteExitFee = string.Equals(
+                closeFill.FeeAsset, "USDT",
+                StringComparison.OrdinalIgnoreCase)
+                ? closeFill.Fee
+                : 0m;
             var grossPnL = trade.Type == TradeType.Buy
-                ? (currentPrice - trade.EntryPrice) * trade.Quantity
-                : (trade.EntryPrice - currentPrice) * trade.Quantity;
+                ? exitValue - entryValue
+                : entryValue - exitValue;
+            var closingProfitLoss = grossPnL - remainingEntryFees - exitFee;
+            var previousProfitLoss = trade.ProfitLoss ?? 0m;
+            var previousClosedQuantity = ReadNoteDecimal(
+                trade.Notes, "OCO_CLOSED_QTY_TOTAL", 0m);
+            var previousClosedQuote = ReadNoteDecimal(
+                trade.Notes, "OCO_CLOSED_QUOTE_TOTAL", 0m);
+            var previousClosedCost = ReadNoteDecimal(
+                trade.Notes, "OCO_CLOSED_COST_TOTAL", 0m);
+            var totalClosedQuantity =
+                previousClosedQuantity + closeFill.ExecutedQuantity;
+            var totalClosedQuote = previousClosedQuote + exitValue;
+            var totalClosedCost = previousClosedCost + entryValue;
 
-            trade.ProfitLoss = grossPnL - trade.Fees - exitFee;
+            trade.ProfitLoss = previousProfitLoss + closingProfitLoss;
             trade.Fees += exitFee;
 
             trade.Status = TradeStatus.Closed;
+            trade.ExitPrice = totalClosedQuote / totalClosedQuantity;
+            trade.ClosedAt = DateTime.UtcNow;
+            trade.Quantity = totalClosedQuantity;
+            trade.TotalValue = totalClosedCost;
+            trade.Notes = string.IsNullOrEmpty(trade.Notes)
+                ? closeFill.OrderId
+                : $"{trade.Notes} | close={closeFill.OrderId}";
 
             // Return actual sale proceeds to cash. RealizedPnL is a reporting
             // metric and must not be added to TotalEquity a second time.
             var portfolio = await GetPortfolioAsync();
-            portfolio.CurrentBalance += exitValue - exitFee;
-            portfolio.RealizedPnL += trade.ProfitLoss.Value;
+            portfolio.CurrentBalance += exitValue - quoteExitFee;
+            portfolio.RealizedPnL += closingProfitLoss;
 
             if (trade.ProfitLoss > 0) portfolio.WinningTrades++;
             else if (trade.ProfitLoss < 0) portfolio.LosingTrades++;
@@ -399,7 +560,7 @@ namespace TradingBot.Services
                     owningStrategy.TotalTrades++;
                     if (trade.ProfitLoss > 0) owningStrategy.WinningTrades++;
                     else if (trade.ProfitLoss < 0) owningStrategy.LosingTrades++;
-                    owningStrategy.TotalProfitLoss += trade.ProfitLoss ?? 0;
+                    owningStrategy.TotalProfitLoss += closingProfitLoss;
                     owningStrategy.LastExecutedAt = DateTime.UtcNow;
                 }
             }
@@ -449,63 +610,69 @@ namespace TradingBot.Services
             var openTrades = await GetOpenTradesAsync();
 
             decimal unrealizedPnL = 0;
+            decimal openMarketValue = 0;
+            var hasMissingPrice = false;
             var symbols = openTrades.Select(t => t.Symbol).Distinct().ToList();
-            
+
             // Use Broker for prices to ensure accuracy
             var prices = new Dictionary<string, decimal>();
             foreach (var sym in symbols)
-    {
-        try
-        {
-            var p = await _brokerClient.GetCurrentPriceAsync(sym);
-            if (p > 0) prices[sym] = p;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex,
-                "Portfolio refresh: price unavailable for {Symbol}", sym);
-        }
-    }
+            {
+                try
+                {
+                    var price = await _brokerClient.GetCurrentPriceAsync(sym);
+                    if (price > 0)
+                        prices[sym] = price;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex,
+                        "Portfolio refresh: price unavailable for {Symbol}", sym);
+                }
+            }
 
-    foreach (var trade in openTrades)
-    {
-        var currentPrice = prices.GetValueOrDefault(trade.Symbol, 0);
-        if (currentPrice <= 0)
-        {
-            _logger.LogWarning(
-                "Skipping P&L for trade #{Id} {Symbol}: invalid price {Price}",
-                trade.Id, trade.Symbol, currentPrice);
-            continue;
-        }
-        var grossPnL = trade.Type == TradeType.Buy
-            ? (currentPrice - trade.EntryPrice) * trade.Quantity
-            : (trade.EntryPrice - currentPrice) * trade.Quantity;
-        unrealizedPnL += grossPnL - trade.Fees;
-    }
-
-            decimal openMarketValue = 0m;
             foreach (var trade in openTrades)
             {
-                if (trade.Type != TradeType.Buy)
-                    continue;
-
                 var currentPrice = prices.GetValueOrDefault(trade.Symbol, 0);
-                if (currentPrice > 0)
+                if (currentPrice <= 0)
+                {
+                    hasMissingPrice = true;
+                    _logger.LogWarning(
+                        "Skipping P&L for trade #{Id} {Symbol}: invalid price {Price}",
+                        trade.Id, trade.Symbol, currentPrice);
+                    continue;
+                }
+
+                var grossPnL = trade.Type == TradeType.Buy
+                    ? (currentPrice - trade.EntryPrice) * trade.Quantity
+                    : (trade.EntryPrice - currentPrice) * trade.Quantity;
+                unrealizedPnL += grossPnL - trade.Fees;
+                if (trade.Type == TradeType.Buy)
                     openMarketValue += trade.Quantity * currentPrice;
             }
 
-            portfolio.UnrealizedPnL = unrealizedPnL;
-            portfolio.TotalEquity = portfolio.CurrentBalance + openMarketValue;
+            if (!hasMissingPrice)
+            {
+                portfolio.UnrealizedPnL = unrealizedPnL;
+                portfolio.TotalEquity = portfolio.CurrentBalance + openMarketValue;
+            }
             portfolio.LastUpdated = DateTime.UtcNow;
 
-            CheckRiskLimits(portfolio);
+            CheckRiskLimits(portfolio, hasMissingPrice);
 
             await _context.SaveChangesAsync();
             return portfolio;
         }
 
-        private void CheckRiskLimits(Portfolio portfolio)
+        private void CheckRiskLimits(Portfolio portfolio, bool hasMissingPrice)
         {
+            if (hasMissingPrice)
+            {
+                _logger.LogDebug(
+                    "Skipping risk checks because an open-trade price is unavailable");
+                return;
+            }
+
             var now = DateTime.UtcNow;
             if (portfolio.LastRiskCheckDate.Date < now.Date)
                 portfolio.StartOfDayEquity = portfolio.TotalEquity;
@@ -542,6 +709,91 @@ namespace TradingBot.Services
                 _logger.LogCritical(
                     "Kill switch activated: Max Drawdown Limit Hit");
             }
+        }
+
+        public async Task ResolvePendingTradesAsync()
+        {
+            var pendingTrades = await _context.Trades
+                .Where(trade =>
+                    trade.Status == TradeStatus.Pending &&
+                    trade.Notes != null &&
+                    trade.Notes.StartsWith("CLIENT:"))
+                .ToListAsync();
+
+            foreach (var trade in pendingTrades)
+            {
+                var clientOrderId = trade.Notes!
+                    ["CLIENT:".Length..]
+                    .Split(' ', '|')[0];
+
+                TradeFill? fill;
+                try
+                {
+                    fill = await _brokerClient.GetOrderByClientIdAsync(
+                        trade.Symbol, clientOrderId);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Could not reconcile pending trade #{Id} ({Symbol}); leaving it pending",
+                        trade.Id, trade.Symbol);
+                    continue;
+                }
+
+                if (fill is not null)
+                {
+                    var baseAsset = trade.Symbol.EndsWith(
+                        "USDT", StringComparison.OrdinalIgnoreCase)
+                        ? trade.Symbol[..^4]
+                        : string.Empty;
+                    var baseFee = string.Equals(
+                        fill.FeeAsset, baseAsset,
+                        StringComparison.OrdinalIgnoreCase)
+                        ? fill.Fee
+                        : 0m;
+                    var quantity = fill.ExecutedQuantity - baseFee;
+                    if (quantity <= 0 || fill.AveragePrice <= 0)
+                    {
+                        _logger.LogError(
+                            "Order lookup for pending trade #{Id} returned invalid fills; leaving it pending",
+                            trade.Id);
+                        continue;
+                    }
+
+                    var totalCost = fill.ExecutedQuantity * fill.AveragePrice;
+                    var quoteFee = string.Equals(
+                        fill.FeeAsset, "USDT",
+                        StringComparison.OrdinalIgnoreCase)
+                        ? fill.Fee
+                        : 0m;
+                    trade.Status = TradeStatus.Executed;
+                    trade.Quantity = quantity;
+                    trade.EntryPrice = fill.AveragePrice;
+                    trade.TotalValue = totalCost;
+                    trade.Fees = await GetFeeInQuoteAsync(fill, trade.Symbol);
+                    trade.Notes = $"{trade.Notes} | ORDER:{fill.OrderId} | Resolved: Filled";
+
+                    var portfolio = await GetPortfolioAsync();
+                    portfolio.CurrentBalance -= totalCost + quoteFee;
+                    portfolio.LastUpdated = DateTime.UtcNow;
+
+                    _logger.LogWarning(
+                        "Resolved Pending trade #{Id} ({Symbol}) as FILLED.",
+                        trade.Id, trade.Symbol);
+                }
+                else
+                {
+                    trade.Status = TradeStatus.Cancelled;
+                    trade.ExecutedAt = null;
+                    trade.Notes = $"{trade.Notes} | Resolved: Cancelled";
+                    _logger.LogWarning(
+                        "Resolved Pending trade #{Id} ({Symbol}) as CANCELLED.",
+                        trade.Id, trade.Symbol);
+                }
+            }
+
+            await _context.SaveChangesAsync();
         }
 
         public async Task<bool> CheckStopLossAndTakeProfitAsync()

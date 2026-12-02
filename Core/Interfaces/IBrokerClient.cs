@@ -20,13 +20,16 @@ namespace TradingBot.Core.Interfaces
         Task<decimal> GetAvailableBalanceAsync(string quoteCurrency); // e.g. "USDT" or "ZAR"
 
         // 3. Order Execution
-        Task<string> PlaceMarketOrderAsync(string symbol, string side, decimal quantity);
-        Task<string> PlaceClosingMarketOrderAsync(string symbol, string side, decimal quantity);
+        Task<TradeFill> PlaceMarketOrderAsync(
+            string symbol, string side, decimal quantity, string clientOrderId);
+        Task<TradeFill> PlaceClosingMarketOrderAsync(
+            string symbol, string side, decimal quantity);
         Task<string> PlaceLimitOrderAsync(string symbol, string side, decimal quantity, decimal price);
         Task<List<Trade>> GetOpenExchangePositionsAsync();
         Task<string> PlaceOcoOrderAsync(
             string symbol, string side, decimal quantity,
-            decimal stopPrice, decimal limitPrice);
+            decimal stopPrice, decimal limitPrice,
+            string? clientOrderId = null);
         Task<(decimal StopPrice, decimal LimitPrice)> NormalizeOcoPricesAsync(
             string symbol, decimal stopPrice, decimal limitPrice);
         Task SyncOpenTradesAsync(AppDbContext db, ILogger logger);
@@ -35,6 +38,8 @@ namespace TradingBot.Core.Interfaces
         
         // 4. Order Status
         Task<object> GetOrderStatusAsync(string orderId); // You can create an OrderResponse model for this
+        Task<TradeFill?> GetOrderByClientIdAsync(
+            string symbol, string clientOrderId);
     }
 
     public sealed class OcoPlacementOutcomeUnknownException : InvalidOperationException
@@ -47,5 +52,22 @@ namespace TradingBot.Core.Interfaces
         }
 
         public string ClientOrderId { get; }
+    }
+
+    /// <summary>The exchange definitely did NOT accept the order. Nothing to reconcile.</summary>
+    public sealed class OrderRejectedException : InvalidOperationException
+    {
+        public OrderRejectedException(string message, Exception? innerException = null)
+            : base(message, innerException) { }
+    }
+
+    /// <summary>
+    /// The order may or may not exist on the exchange (timeout, 5xx, lost response).
+    /// Callers must reconcile before assuming either outcome.
+    /// </summary>
+    public sealed class OrderOutcomeUnknownException : InvalidOperationException
+    {
+        public OrderOutcomeUnknownException(string message, Exception? innerException = null)
+            : base(message, innerException) { }
     }
 }

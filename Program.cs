@@ -93,6 +93,10 @@ else
 builder.Services.AddScoped<ITradingBotService, TradingBotService>();
 builder.Services.AddScoped<ISignalService, SignalService>();
 builder.Services.AddScoped<IBacktestService, BacktestService>();
+builder.Services.AddHttpClient();
+builder.Services.AddScoped<INewsService, NewsService>(); // Register concrete class for the background worker
+builder.Services.AddScoped<NewsService>();
+builder.Services.AddHostedService<NewsWorker>();
 
 // --- Safety Service (in-memory kill switch) ---
 builder.Services.AddSingleton<ISafetyService, SafetyService>();
@@ -121,7 +125,7 @@ builder.Services
         options.ExpireTimeSpan = TimeSpan.FromHours(12);
         options.SlidingExpiration = true;
         options.Cookie.HttpOnly = true;
-        options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
         options.Cookie.SameSite = SameSiteMode.Lax;
     });
 
@@ -135,6 +139,9 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.Migrate(); // apply migrations if any
+    var tradingService = scope.ServiceProvider
+        .GetRequiredService<ITradingBotService>();
+    await tradingService.ResolvePendingTradesAsync();
     db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
 
     if (tradingMode.Equals("Live", StringComparison.OrdinalIgnoreCase))
