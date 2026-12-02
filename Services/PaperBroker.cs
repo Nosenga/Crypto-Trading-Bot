@@ -125,7 +125,7 @@ namespace TradingBot.Services
         }
 
         public async Task<string> PlaceMarketOrderAsync(
-            string symbol, string side, decimal quantity)
+            string symbol, string side, decimal quantity, string clientOrderId)
         {
             try
             {
@@ -254,5 +254,9 @@ namespace TradingBot.Services
                 Price = 0m
             });
         }
+
+        public Task<object?> GetOrderByClientIdAsync(
+            string symbol, string clientOrderId) =>
+            Task.FromResult<object?>(null);
     }
 }

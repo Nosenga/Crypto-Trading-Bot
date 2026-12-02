@@ -69,6 +69,7 @@ namespace TradingBot.Services
 
                     // Check stop-loss / take-profit
                     await tradingService.CheckStopLossAndTakeProfitAsync();
+                    await tradingService.ResolvePendingTradesAsync();
 
                     // Update portfolio
                     await tradingService.UpdatePortfolioAsync();

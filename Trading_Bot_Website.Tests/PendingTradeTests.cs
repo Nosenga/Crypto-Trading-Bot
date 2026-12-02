@@ -41,9 +41,115 @@ public sealed class PendingTradeTests
 
         Assert.IsType<TimeoutException>(exception.InnerException);
         Assert.Equal(TradeStatus.Pending, trade.Status);
-        Assert.StartsWith("PENDING_RECONCILIATION:", trade.Notes);
+        Assert.StartsWith($"CLIENT:{broker.LastClientOrderId}", trade.Notes);
+        Assert.Contains("PENDING_RECONCILIATION:", trade.Notes);
         Assert.Equal(startingBalance, portfolio.CurrentBalance);
         Assert.Equal(1, broker.MarketOrderCalls);
+    }
+
+    [Fact]
+    public async Task Pending_trade_with_matching_client_order_is_resolved_as_executed()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var startingBalance = (await context.Portfolio.SingleAsync()).CurrentBalance;
+        var broker = new TestBroker { OrderByClientId = new object() };
+        context.Trades.Add(new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 50_000m,
+            Quantity = 0.001m,
+            TotalValue = 50m,
+            Status = TradeStatus.Pending,
+            Notes = "CLIENT:TB-test"
+        });
+        await context.SaveChangesAsync();
+
+        var service = CreateTradingService(context, broker);
+        await service.ResolvePendingTradesAsync();
+
+        var trade = await context.Trades.SingleAsync();
+        var portfolio = await context.Portfolio.SingleAsync();
+        Assert.Equal(TradeStatus.Executed, trade.Status);
+        Assert.Contains("Resolved: Filled", trade.Notes);
+        Assert.Equal("TB-test", broker.LastLookupClientOrderId);
+        Assert.Equal(startingBalance - 50.05m, portfolio.CurrentBalance);
+    }
+
+    [Fact]
+    public async Task Pending_trade_without_matching_client_order_is_cancelled()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+        context.Trades.Add(new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 50_000m,
+            Quantity = 0.001m,
+            TotalValue = 50m,
+            Status = TradeStatus.Pending,
+            ExecutedAt = DateTime.UtcNow,
+            Notes = "CLIENT:TB-test"
+        });
+        await context.SaveChangesAsync();
+
+        var service = CreateTradingService(context, new TestBroker());
+        await service.ResolvePendingTradesAsync();
+
+        var trade = await context.Trades.SingleAsync();
+        Assert.Equal(TradeStatus.Cancelled, trade.Status);
+        Assert.Null(trade.ExecutedAt);
+        Assert.Contains("Resolved: Cancelled", trade.Notes);
+    }
+
+    [Fact]
+    public async Task Pending_trade_stays_pending_when_client_order_lookup_fails()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+        context.Trades.Add(new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 50_000m,
+            Quantity = 0.001m,
+            TotalValue = 50m,
+            Status = TradeStatus.Pending,
+            Notes = "CLIENT:TB-test"
+        });
+        await context.SaveChangesAsync();
+
+        var broker = new TestBroker
+        {
+            OrderLookupException = new TimeoutException("Lookup timed out.")
+        };
+        var service = CreateTradingService(context, broker);
+        await service.ResolvePendingTradesAsync();
+
+        var trade = await context.Trades.SingleAsync();
+        Assert.Equal(TradeStatus.Pending, trade.Status);
+        Assert.Equal("CLIENT:TB-test", trade.Notes);
     }
 
     [Fact]
@@ -103,6 +209,10 @@ public sealed class PendingTradeTests
     {
         public Exception? MarketOrderException { get; init; }
         public int MarketOrderCalls { get; private set; }
+        public string? LastClientOrderId { get; private set; }
+        public object? OrderByClientId { get; init; }
+        public string? LastLookupClientOrderId { get; private set; }
+        public Exception? OrderLookupException { get; init; }
 
         public Task InitializeAsync(IEnumerable<string> symbols) => Task.CompletedTask;
         public Task<decimal> NormalizeQuantityAsync(string symbol, decimal quantity) =>
@@ -116,9 +226,10 @@ public sealed class PendingTradeTests
             Task.FromResult(1_000_000m);
 
         public Task<string> PlaceMarketOrderAsync(
-            string symbol, string side, decimal quantity)
+            string symbol, string side, decimal quantity, string clientOrderId)
         {
             MarketOrderCalls++;
+            LastClientOrderId = clientOrderId;
             return MarketOrderException is null
                 ? Task.FromResult("test-order")
                 : Task.FromException<string>(MarketOrderException);
@@ -146,6 +257,15 @@ public sealed class PendingTradeTests
             Task.FromResult(true);
         public Task<object> GetOrderStatusAsync(string orderId) =>
             Task.FromResult<object>(new { Id = orderId, Status = "FILLED" });
+        public Task<object?> GetOrderByClientIdAsync(
+            string symbol, string clientOrderId)
+        {
+            LastLookupClientOrderId = clientOrderId;
+            if (OrderLookupException is not null)
+                return Task.FromException<object?>(OrderLookupException);
+
+            return Task.FromResult(OrderByClientId);
+        }
     }
 
     private sealed class TestMarketDataService : IMarketDataService

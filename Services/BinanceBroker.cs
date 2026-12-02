@@ -516,21 +516,25 @@ public class BinanceBroker : IBrokerClient
     public Task<string> PlaceMarketOrderAsync(
         string symbol,
         string side,
-        decimal quantity) =>
+        decimal quantity,
+        string clientOrderId) =>
         PlaceMarketOrderAsyncCoreAsync(
-            symbol, side, quantity, allowWhenKillSwitchActive: false);
+            symbol, side, quantity, clientOrderId,
+            allowWhenKillSwitchActive: false);
 
     public Task<string> PlaceClosingMarketOrderAsync(
         string symbol,
         string side,
         decimal quantity) =>
         PlaceMarketOrderAsyncCoreAsync(
-            symbol, side, quantity, allowWhenKillSwitchActive: true);
+            symbol, side, quantity, $"TB-{Guid.NewGuid():N}",
+            allowWhenKillSwitchActive: true);
 
     private async Task<string> PlaceMarketOrderAsyncCoreAsync(
         string symbol,
         string side,
         decimal quantity,
+        string clientOrderId,
         bool allowWhenKillSwitchActive)
     {
         OrderSide orderSide;
@@ -603,7 +607,8 @@ public class BinanceBroker : IBrokerClient
                 symbol,
                 orderSide,
                 SpotOrderType.Market,
-                quantity: quantity);
+                quantity: quantity,
+                newClientOrderId: clientOrderId);
 
             if (!result.Success)
             {
@@ -889,6 +894,31 @@ public class BinanceBroker : IBrokerClient
                 orderId);
 
             throw;
+        }
+    }
+
+    public async Task<object?> GetOrderByClientIdAsync(
+        string symbol, string clientOrderId)
+    {
+        await _rateLimiter.WaitAsync();
+        try
+        {
+            using var client = CreateClient();
+            var result = await client.SpotApi.Trading.GetOrderAsync(
+                symbol, origClientOrderId: clientOrderId);
+            if (result.Success)
+                return result.Data;
+
+            if (result.Error?.Code == -2013)
+                return null;
+
+            throw new InvalidOperationException(
+                $"Binance could not retrieve order {clientOrderId}: " +
+                $"{result.Error?.Message}");
+        }
+        finally
+        {
+            _rateLimiter.Release();
         }
     }
 

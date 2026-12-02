@@ -20,7 +20,8 @@ namespace TradingBot.Core.Interfaces
         Task<decimal> GetAvailableBalanceAsync(string quoteCurrency); // e.g. "USDT" or "ZAR"
 
         // 3. Order Execution
-        Task<string> PlaceMarketOrderAsync(string symbol, string side, decimal quantity);
+        Task<string> PlaceMarketOrderAsync(
+            string symbol, string side, decimal quantity, string clientOrderId);
         Task<string> PlaceClosingMarketOrderAsync(string symbol, string side, decimal quantity);
         Task<string> PlaceLimitOrderAsync(string symbol, string side, decimal quantity, decimal price);
         Task<List<Trade>> GetOpenExchangePositionsAsync();
@@ -35,6 +36,7 @@ namespace TradingBot.Core.Interfaces
         
         // 4. Order Status
         Task<object> GetOrderStatusAsync(string orderId); // You can create an OrderResponse model for this
+        Task<object?> GetOrderByClientIdAsync(string symbol, string clientOrderId);
     }
 
     public sealed class OcoPlacementOutcomeUnknownException : InvalidOperationException

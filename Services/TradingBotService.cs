@@ -144,6 +144,7 @@ namespace TradingBot.Services
             // Persist a pending record before sending an order so a process
             // failure cannot leave an exchange position with no local record.
             var isShadowTrade = !_safety.IsArmed;
+            var clientOrderId = $"TB-{Guid.NewGuid():N}";
             var trade = new Trade
             {
                 Symbol = symbol,
@@ -158,7 +159,9 @@ namespace TradingBot.Services
                 ExecutedAt = DateTime.UtcNow,
                 Confidence = confidence,
                 SignalSource = signalSource,
-                Notes = isShadowTrade ? ShadowModeTradeMarker : "PENDING"
+                Notes = isShadowTrade
+                    ? ShadowModeTradeMarker
+                    : $"CLIENT:{clientOrderId}"
             };
 
             _context.Trades.Add(trade);
@@ -174,8 +177,9 @@ namespace TradingBot.Services
             {
                 try
                 {
+                    await _context.SaveChangesAsync();
                     var brokerOrderId = await _brokerClient.PlaceMarketOrderAsync(
-                        symbol, "BUY", quantity);
+                        symbol, "BUY", quantity, clientOrderId);
                     trade.Notes = brokerOrderId;
                 }
                 catch (OrderRejectedException ex)
@@ -199,7 +203,8 @@ namespace TradingBot.Services
                 {
                     // Outcome unknown (timeout, lost response, or anything unclassified).
                     // The order may exist on the exchange, so the row stays Pending.
-                    trade.Notes = Truncate($"PENDING_RECONCILIATION: {ex.Message}");
+                    trade.Notes = Truncate(
+                        $"CLIENT:{clientOrderId} | PENDING_RECONCILIATION: {ex.Message}");
                     await _context.SaveChangesAsync();
                     _logger.LogCritical(
                         ex,
@@ -564,6 +569,65 @@ namespace TradingBot.Services
                 _logger.LogCritical(
                     "Kill switch activated: Max Drawdown Limit Hit");
             }
+        }
+
+        public async Task ResolvePendingTradesAsync()
+        {
+            var pendingTrades = await _context.Trades
+                .Where(trade =>
+                    trade.Status == TradeStatus.Pending &&
+                    trade.Notes != null &&
+                    trade.Notes.StartsWith("CLIENT:"))
+                .ToListAsync();
+
+            foreach (var trade in pendingTrades)
+            {
+                var clientOrderId = trade.Notes!
+                    ["CLIENT:".Length..]
+                    .Split(' ', '|')[0];
+
+                object? order;
+                try
+                {
+                    order = await _brokerClient.GetOrderByClientIdAsync(
+                        trade.Symbol, clientOrderId);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Could not reconcile pending trade #{Id} ({Symbol}); leaving it pending",
+                        trade.Id, trade.Symbol);
+                    continue;
+                }
+
+                if (order is not null)
+                {
+                    trade.Status = TradeStatus.Executed;
+                    trade.Fees = trade.TotalValue.GetValueOrDefault() * FeeRate;
+                    trade.Notes = $"{trade.Notes} | Resolved: Filled";
+
+                    var portfolio = await GetPortfolioAsync();
+                    portfolio.CurrentBalance -=
+                        trade.TotalValue.GetValueOrDefault() + trade.Fees;
+                    portfolio.LastUpdated = DateTime.UtcNow;
+
+                    _logger.LogWarning(
+                        "Resolved Pending trade #{Id} ({Symbol}) as FILLED.",
+                        trade.Id, trade.Symbol);
+                }
+                else
+                {
+                    trade.Status = TradeStatus.Cancelled;
+                    trade.ExecutedAt = null;
+                    trade.Notes = $"{trade.Notes} | Resolved: Cancelled";
+                    _logger.LogWarning(
+                        "Resolved Pending trade #{Id} ({Symbol}) as CANCELLED.",
+                        trade.Id, trade.Symbol);
+                }
+            }
+
+            await _context.SaveChangesAsync();
         }
 
         public async Task<bool> CheckStopLossAndTakeProfitAsync()

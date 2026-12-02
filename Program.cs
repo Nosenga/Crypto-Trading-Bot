@@ -139,6 +139,9 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.Migrate(); // apply migrations if any
+    var tradingService = scope.ServiceProvider
+        .GetRequiredService<ITradingBotService>();
+    await tradingService.ResolvePendingTradesAsync();
     db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
 
     if (tradingMode.Equals("Live", StringComparison.OrdinalIgnoreCase))
