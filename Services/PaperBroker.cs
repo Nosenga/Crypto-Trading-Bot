@@ -228,13 +228,14 @@ namespace TradingBot.Services
 
         public Task<string> PlaceOcoOrderAsync(
             string symbol, string side, decimal quantity,
-            decimal stopPrice, decimal limitPrice)
+            decimal stopPrice, decimal limitPrice,
+            string? clientOrderId = null)
         {
             if (_safety.IsKillSwitchActive)
                 throw new InvalidOperationException(
                     $"Kill switch is active: {_safety.KillSwitchReason ?? "operator panic stop"}");
 
-            return Task.FromResult($"PAPER_OCO_{Guid.NewGuid()}");
+            return Task.FromResult(clientOrderId ?? $"PAPER_OCO_{Guid.NewGuid()}");
         }
 
         public Task SyncOpenTradesAsync(AppDbContext db, ILogger logger) =>
@@ -261,8 +262,8 @@ namespace TradingBot.Services
             });
         }
 
-        public Task<object?> GetOrderByClientIdAsync(
+        public Task<TradeFill?> GetOrderByClientIdAsync(
             string symbol, string clientOrderId) =>
-            Task.FromResult<object?>(null);
+            Task.FromResult<TradeFill?>(null);
     }
 }

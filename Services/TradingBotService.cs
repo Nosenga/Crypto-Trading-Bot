@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using TradingBot.Data;
@@ -56,6 +57,24 @@ namespace TradingBot.Services
 
         private static string Truncate(string s, int max = 450) =>
             s.Length <= max ? s : s[..max];
+
+        private static decimal ReadNoteDecimal(
+            string? notes, string key, decimal defaultValue)
+        {
+            if (string.IsNullOrEmpty(notes))
+                return defaultValue;
+
+            var match = System.Text.RegularExpressions.Regex.Match(
+                notes, $@"{System.Text.RegularExpressions.Regex.Escape(key)}:([^| ]+)");
+            return match.Success &&
+                   decimal.TryParse(
+                       match.Groups[1].Value,
+                       NumberStyles.Number,
+                       CultureInfo.InvariantCulture,
+                       out var value)
+                ? value
+                : defaultValue;
+        }
 
         private async Task<decimal> GetFeeInQuoteAsync(
             TradeFill fill, string symbol)
@@ -463,17 +482,16 @@ namespace TradingBot.Services
                     $"The close order for trade #{trade.Id} returned no executed quantity.");
             }
 
-            trade.ExitPrice = closeFill.AveragePrice;
-            trade.ClosedAt = DateTime.UtcNow;
-            // Phase 0: record the close order id so it can be reconciled later.
-            trade.Notes = string.IsNullOrEmpty(trade.Notes)
-                ? closeFill.OrderId
-                : $"{trade.Notes} | close={closeFill.OrderId}";
-
             var exitValue = closeFill.ExecutedQuantity * closeFill.AveragePrice;
             var exitFee = await GetFeeInQuoteAsync(closeFill, trade.Symbol);
             var entryValue = trade.TotalValue ??
                 trade.EntryPrice * trade.Quantity;
+            var previousExitFees = ReadNoteDecimal(
+                trade.Notes, "OCO_EXIT_FEE_TOTAL", 0m);
+            var remainingEntryFees = ReadNoteDecimal(
+                trade.Notes,
+                "OCO_ENTRY_FEE_REMAINING",
+                Math.Max(trade.Fees - previousExitFees, 0m));
             var quoteExitFee = string.Equals(
                 closeFill.FeeAsset, "USDT",
                 StringComparison.OrdinalIgnoreCase)
@@ -482,17 +500,36 @@ namespace TradingBot.Services
             var grossPnL = trade.Type == TradeType.Buy
                 ? exitValue - entryValue
                 : entryValue - exitValue;
+            var closingProfitLoss = grossPnL - remainingEntryFees - exitFee;
+            var previousProfitLoss = trade.ProfitLoss ?? 0m;
+            var previousClosedQuantity = ReadNoteDecimal(
+                trade.Notes, "OCO_CLOSED_QTY_TOTAL", 0m);
+            var previousClosedQuote = ReadNoteDecimal(
+                trade.Notes, "OCO_CLOSED_QUOTE_TOTAL", 0m);
+            var previousClosedCost = ReadNoteDecimal(
+                trade.Notes, "OCO_CLOSED_COST_TOTAL", 0m);
+            var totalClosedQuantity =
+                previousClosedQuantity + closeFill.ExecutedQuantity;
+            var totalClosedQuote = previousClosedQuote + exitValue;
+            var totalClosedCost = previousClosedCost + entryValue;
 
-            trade.ProfitLoss = grossPnL - trade.Fees - exitFee;
+            trade.ProfitLoss = previousProfitLoss + closingProfitLoss;
             trade.Fees += exitFee;
 
             trade.Status = TradeStatus.Closed;
+            trade.ExitPrice = totalClosedQuote / totalClosedQuantity;
+            trade.ClosedAt = DateTime.UtcNow;
+            trade.Quantity = totalClosedQuantity;
+            trade.TotalValue = totalClosedCost;
+            trade.Notes = string.IsNullOrEmpty(trade.Notes)
+                ? closeFill.OrderId
+                : $"{trade.Notes} | close={closeFill.OrderId}";
 
             // Return actual sale proceeds to cash. RealizedPnL is a reporting
             // metric and must not be added to TotalEquity a second time.
             var portfolio = await GetPortfolioAsync();
             portfolio.CurrentBalance += exitValue - quoteExitFee;
-            portfolio.RealizedPnL += trade.ProfitLoss.Value;
+            portfolio.RealizedPnL += closingProfitLoss;
 
             if (trade.ProfitLoss > 0) portfolio.WinningTrades++;
             else if (trade.ProfitLoss < 0) portfolio.LosingTrades++;
@@ -509,7 +546,7 @@ namespace TradingBot.Services
                     owningStrategy.TotalTrades++;
                     if (trade.ProfitLoss > 0) owningStrategy.WinningTrades++;
                     else if (trade.ProfitLoss < 0) owningStrategy.LosingTrades++;
-                    owningStrategy.TotalProfitLoss += trade.ProfitLoss ?? 0;
+                    owningStrategy.TotalProfitLoss += closingProfitLoss;
                     owningStrategy.LastExecutedAt = DateTime.UtcNow;
                 }
             }
@@ -559,63 +596,69 @@ namespace TradingBot.Services
             var openTrades = await GetOpenTradesAsync();
 
             decimal unrealizedPnL = 0;
+            decimal openMarketValue = 0;
+            var hasMissingPrice = false;
             var symbols = openTrades.Select(t => t.Symbol).Distinct().ToList();
-            
+
             // Use Broker for prices to ensure accuracy
             var prices = new Dictionary<string, decimal>();
             foreach (var sym in symbols)
-    {
-        try
-        {
-            var p = await _brokerClient.GetCurrentPriceAsync(sym);
-            if (p > 0) prices[sym] = p;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex,
-                "Portfolio refresh: price unavailable for {Symbol}", sym);
-        }
-    }
+            {
+                try
+                {
+                    var price = await _brokerClient.GetCurrentPriceAsync(sym);
+                    if (price > 0)
+                        prices[sym] = price;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex,
+                        "Portfolio refresh: price unavailable for {Symbol}", sym);
+                }
+            }
 
-    foreach (var trade in openTrades)
-    {
-        var currentPrice = prices.GetValueOrDefault(trade.Symbol, 0);
-        if (currentPrice <= 0)
-        {
-            _logger.LogWarning(
-                "Skipping P&L for trade #{Id} {Symbol}: invalid price {Price}",
-                trade.Id, trade.Symbol, currentPrice);
-            continue;
-        }
-        var grossPnL = trade.Type == TradeType.Buy
-            ? (currentPrice - trade.EntryPrice) * trade.Quantity
-            : (trade.EntryPrice - currentPrice) * trade.Quantity;
-        unrealizedPnL += grossPnL - trade.Fees;
-    }
-
-            decimal openMarketValue = 0m;
             foreach (var trade in openTrades)
             {
-                if (trade.Type != TradeType.Buy)
-                    continue;
-
                 var currentPrice = prices.GetValueOrDefault(trade.Symbol, 0);
-                if (currentPrice > 0)
+                if (currentPrice <= 0)
+                {
+                    hasMissingPrice = true;
+                    _logger.LogWarning(
+                        "Skipping P&L for trade #{Id} {Symbol}: invalid price {Price}",
+                        trade.Id, trade.Symbol, currentPrice);
+                    continue;
+                }
+
+                var grossPnL = trade.Type == TradeType.Buy
+                    ? (currentPrice - trade.EntryPrice) * trade.Quantity
+                    : (trade.EntryPrice - currentPrice) * trade.Quantity;
+                unrealizedPnL += grossPnL - trade.Fees;
+                if (trade.Type == TradeType.Buy)
                     openMarketValue += trade.Quantity * currentPrice;
             }
 
-            portfolio.UnrealizedPnL = unrealizedPnL;
-            portfolio.TotalEquity = portfolio.CurrentBalance + openMarketValue;
+            if (!hasMissingPrice)
+            {
+                portfolio.UnrealizedPnL = unrealizedPnL;
+                portfolio.TotalEquity = portfolio.CurrentBalance + openMarketValue;
+            }
             portfolio.LastUpdated = DateTime.UtcNow;
 
-            CheckRiskLimits(portfolio);
+            CheckRiskLimits(portfolio, hasMissingPrice);
 
             await _context.SaveChangesAsync();
             return portfolio;
         }
 
-        private void CheckRiskLimits(Portfolio portfolio)
+        private void CheckRiskLimits(Portfolio portfolio, bool hasMissingPrice)
         {
+            if (hasMissingPrice)
+            {
+                _logger.LogDebug(
+                    "Skipping risk checks because an open-trade price is unavailable");
+                return;
+            }
+
             var now = DateTime.UtcNow;
             if (portfolio.LastRiskCheckDate.Date < now.Date)
                 portfolio.StartOfDayEquity = portfolio.TotalEquity;
@@ -669,10 +712,10 @@ namespace TradingBot.Services
                     ["CLIENT:".Length..]
                     .Split(' ', '|')[0];
 
-                object? order;
+                TradeFill? fill;
                 try
                 {
-                    order = await _brokerClient.GetOrderByClientIdAsync(
+                    fill = await _brokerClient.GetOrderByClientIdAsync(
                         trade.Symbol, clientOrderId);
                 }
                 catch (Exception ex)
@@ -684,15 +727,41 @@ namespace TradingBot.Services
                     continue;
                 }
 
-                if (order is not null)
+                if (fill is not null)
                 {
+                    var baseAsset = trade.Symbol.EndsWith(
+                        "USDT", StringComparison.OrdinalIgnoreCase)
+                        ? trade.Symbol[..^4]
+                        : string.Empty;
+                    var baseFee = string.Equals(
+                        fill.FeeAsset, baseAsset,
+                        StringComparison.OrdinalIgnoreCase)
+                        ? fill.Fee
+                        : 0m;
+                    var quantity = fill.ExecutedQuantity - baseFee;
+                    if (quantity <= 0 || fill.AveragePrice <= 0)
+                    {
+                        _logger.LogError(
+                            "Order lookup for pending trade #{Id} returned invalid fills; leaving it pending",
+                            trade.Id);
+                        continue;
+                    }
+
+                    var totalCost = fill.ExecutedQuantity * fill.AveragePrice;
+                    var quoteFee = string.Equals(
+                        fill.FeeAsset, "USDT",
+                        StringComparison.OrdinalIgnoreCase)
+                        ? fill.Fee
+                        : 0m;
                     trade.Status = TradeStatus.Executed;
-                    trade.Fees = trade.TotalValue.GetValueOrDefault() * FeeRate;
-                    trade.Notes = $"{trade.Notes} | Resolved: Filled";
+                    trade.Quantity = quantity;
+                    trade.EntryPrice = fill.AveragePrice;
+                    trade.TotalValue = totalCost;
+                    trade.Fees = await GetFeeInQuoteAsync(fill, trade.Symbol);
+                    trade.Notes = $"{trade.Notes} | ORDER:{fill.OrderId} | Resolved: Filled";
 
                     var portfolio = await GetPortfolioAsync();
-                    portfolio.CurrentBalance -=
-                        trade.TotalValue.GetValueOrDefault() + trade.Fees;
+                    portfolio.CurrentBalance -= totalCost + quoteFee;
                     portfolio.LastUpdated = DateTime.UtcNow;
 
                     _logger.LogWarning(

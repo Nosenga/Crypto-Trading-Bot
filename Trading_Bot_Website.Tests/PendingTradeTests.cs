@@ -60,7 +60,11 @@ public sealed class PendingTradeTests
         await context.Database.EnsureCreatedAsync();
 
         var startingBalance = (await context.Portfolio.SingleAsync()).CurrentBalance;
-        var broker = new TestBroker { OrderByClientId = new object() };
+        var broker = new TestBroker
+        {
+            OrderByClientId = new TradeFill(
+                "test-resolved-order", 0.001m, 50_000m, 0.000001m, "BTC")
+        };
         context.Trades.Add(new Trade
         {
             Symbol = "BTCUSDT",
@@ -81,7 +85,11 @@ public sealed class PendingTradeTests
         Assert.Equal(TradeStatus.Executed, trade.Status);
         Assert.Contains("Resolved: Filled", trade.Notes);
         Assert.Equal("TB-test", broker.LastLookupClientOrderId);
-        Assert.Equal(startingBalance - 50.05m, portfolio.CurrentBalance);
+        Assert.Equal(0.000999m, trade.Quantity);
+        Assert.Equal(50_000m, trade.EntryPrice);
+        Assert.Equal(50m, trade.TotalValue);
+        Assert.Equal(0.05m, trade.Fees);
+        Assert.Equal(startingBalance - 50m, portfolio.CurrentBalance);
     }
 
     [Fact]
@@ -150,6 +158,47 @@ public sealed class PendingTradeTests
         var trade = await context.Trades.SingleAsync();
         Assert.Equal(TradeStatus.Pending, trade.Status);
         Assert.Equal("CLIENT:TB-test", trade.Notes);
+    }
+
+    [Fact]
+    public async Task Missing_open_trade_price_skips_risk_checks_and_preserves_equity()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var portfolio = await context.Portfolio.SingleAsync();
+        portfolio.CurrentBalance = 0m;
+        portfolio.TotalEquity = 100m;
+        portfolio.HighWaterMark = 100m;
+        portfolio.StartOfDayEquity = 100m;
+        portfolio.LastRiskCheckDate = DateTime.UtcNow;
+        context.Trades.Add(new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 100m,
+            Quantity = 1m,
+            TotalValue = 100m,
+            Status = TradeStatus.Executed,
+            ExecutedAt = DateTime.UtcNow,
+            Notes = "test-order"
+        });
+        await context.SaveChangesAsync();
+
+        var safety = new TestSafetyService { IsArmed = true };
+        var service = CreateTradingService(
+            context, new TestBroker { CurrentPrice = 0m }, safety);
+        await service.UpdatePortfolioAsync();
+
+        Assert.False(safety.IsKillSwitchActive);
+        Assert.Equal(100m, portfolio.TotalEquity);
+        Assert.Equal(100m, portfolio.HighWaterMark);
     }
 
     [Fact]
@@ -259,8 +308,66 @@ public sealed class PendingTradeTests
             (await context.Portfolio.SingleAsync()).CurrentBalance);
     }
 
+    [Fact]
+    public async Task Manual_close_after_partial_oco_preserves_cumulative_pnl_and_fees()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var portfolio = await context.Portfolio.SingleAsync();
+        portfolio.CurrentBalance = 99_948m;
+        portfolio.RealizedPnL = 7.912m;
+        var trade = new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 100m,
+            Quantity = 0.6m,
+            TotalValue = 60m,
+            Fees = 0.148m,
+            ProfitLoss = 7.912m,
+            Status = TradeStatus.Executed,
+            ExecutedAt = DateTime.UtcNow,
+            Notes = "test-order" +
+                " | OCO_ENTRY_FEE_REMAINING:0.06" +
+                " | OCO_EXIT_FEE_TOTAL:0.048" +
+                " | OCO_CLOSED_QTY_TOTAL:0.4" +
+                " | OCO_CLOSED_QUOTE_TOTAL:48" +
+                " | OCO_CLOSED_COST_TOTAL:40"
+        };
+        context.Trades.Add(trade);
+        await context.SaveChangesAsync();
+
+        var broker = new TestBroker
+        {
+            ClosingOrderFill = new TradeFill(
+                "test-close", 0.6m, 110m, 0.066m, "USDT")
+        };
+        var service = CreateTradingService(context, broker);
+        await service.CloseTradeAsync(trade.Id);
+
+        Assert.Equal(TradeStatus.Closed, trade.Status);
+        Assert.Equal(114m, trade.ExitPrice);
+        Assert.Equal(100m, trade.TotalValue);
+        Assert.Equal(1m, trade.Quantity);
+        Assert.Equal(0.214m, trade.Fees);
+        Assert.Equal(13.786m, trade.ProfitLoss);
+        Assert.Equal(100_013.934m,
+            (await context.Portfolio.SingleAsync()).CurrentBalance);
+        Assert.Equal(13.786m,
+            (await context.Portfolio.SingleAsync()).RealizedPnL);
+    }
+
     private static TradingBotService CreateTradingService(
-        AppDbContext context, TestBroker broker)
+        AppDbContext context,
+        TestBroker broker,
+        TestSafetyService? safety = null)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -276,17 +383,18 @@ public sealed class PendingTradeTests
             broker,
             configuration,
             NullLogger<TradingBotService>.Instance,
-            new TestSafetyService { IsArmed = true });
+            safety ?? new TestSafetyService { IsArmed = true });
     }
 
     private sealed class TestBroker : IBrokerClient
     {
         public Exception? MarketOrderException { get; init; }
+        public decimal CurrentPrice { get; init; } = 50_000m;
         public TradeFill? MarketOrderFill { get; init; }
         public TradeFill? ClosingOrderFill { get; init; }
         public int MarketOrderCalls { get; private set; }
         public string? LastClientOrderId { get; private set; }
-        public object? OrderByClientId { get; init; }
+        public TradeFill? OrderByClientId { get; init; }
         public string? LastLookupClientOrderId { get; private set; }
         public Exception? OrderLookupException { get; init; }
 
@@ -294,7 +402,7 @@ public sealed class PendingTradeTests
         public Task<decimal> NormalizeQuantityAsync(string symbol, decimal quantity) =>
             Task.FromResult(quantity);
         public Task<decimal> GetCurrentPriceAsync(string symbol) =>
-            Task.FromResult(50_000m);
+            Task.FromResult(CurrentPrice);
         public Task<List<MarketData>> GetHistoricalCandlesAsync(
             string symbol, DateTime from, DateTime to, string timeframe = "1h") =>
             Task.FromResult(new List<MarketData>());
@@ -323,8 +431,8 @@ public sealed class PendingTradeTests
             Task.FromResult(new List<Trade>());
         public Task<string> PlaceOcoOrderAsync(
             string symbol, string side, decimal quantity,
-            decimal stopPrice, decimal limitPrice) =>
-            Task.FromResult("test-oco");
+            decimal stopPrice, decimal limitPrice, string? clientOrderId = null) =>
+            Task.FromResult(clientOrderId ?? "test-oco");
         public Task<(decimal StopPrice, decimal LimitPrice)> NormalizeOcoPricesAsync(
             string symbol, decimal stopPrice, decimal limitPrice) =>
             Task.FromResult((stopPrice, limitPrice));
@@ -335,12 +443,12 @@ public sealed class PendingTradeTests
             Task.FromResult(true);
         public Task<object> GetOrderStatusAsync(string orderId) =>
             Task.FromResult<object>(new { Id = orderId, Status = "FILLED" });
-        public Task<object?> GetOrderByClientIdAsync(
+        public Task<TradeFill?> GetOrderByClientIdAsync(
             string symbol, string clientOrderId)
         {
             LastLookupClientOrderId = clientOrderId;
             if (OrderLookupException is not null)
-                return Task.FromException<object?>(OrderLookupException);
+                return Task.FromException<TradeFill?>(OrderLookupException);
 
             return Task.FromResult(OrderByClientId);
         }

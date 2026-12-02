@@ -28,7 +28,8 @@ namespace TradingBot.Core.Interfaces
         Task<List<Trade>> GetOpenExchangePositionsAsync();
         Task<string> PlaceOcoOrderAsync(
             string symbol, string side, decimal quantity,
-            decimal stopPrice, decimal limitPrice);
+            decimal stopPrice, decimal limitPrice,
+            string? clientOrderId = null);
         Task<(decimal StopPrice, decimal LimitPrice)> NormalizeOcoPricesAsync(
             string symbol, decimal stopPrice, decimal limitPrice);
         Task SyncOpenTradesAsync(AppDbContext db, ILogger logger);
@@ -37,7 +38,8 @@ namespace TradingBot.Core.Interfaces
         
         // 4. Order Status
         Task<object> GetOrderStatusAsync(string orderId); // You can create an OrderResponse model for this
-        Task<object?> GetOrderByClientIdAsync(string symbol, string clientOrderId);
+        Task<TradeFill?> GetOrderByClientIdAsync(
+            string symbol, string clientOrderId);
     }
 
     public sealed class OcoPlacementOutcomeUnknownException : InvalidOperationException
