@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using TradingBot.Data;
 using TradingBot.Models;
 
@@ -10,21 +11,26 @@ namespace TradingBot.Services
         private readonly IMarketDataService _marketDataService;
         private readonly INewsService _newsService;
         private readonly ILogger<SignalService> _logger;
+        private readonly IConfiguration _configuration;
 
         public SignalService(
             AppDbContext context,
             IMarketDataService marketDataService,
             INewsService newsService,
-            ILogger<SignalService> logger)
+            ILogger<SignalService> logger,
+            IConfiguration configuration)
         {
             _context = context;
             _marketDataService = marketDataService;
             _newsService = newsService;
             _logger = logger;
+            _configuration = configuration;
         }
 
         public async Task<List<Signal>> GenerateSignalsAsync(string symbol)
         {
+            var enforceNewsVeto = _configuration.GetValue<bool>(
+                "TradingBot:News:EnforceVeto", false);
             var signals = new List<Signal>();
 
             // Phase 2c: Only fetch closed candles
@@ -68,10 +74,17 @@ namespace TradingBot.Services
                          signal.Type == SignalType.StrongBuy) &&
                         sentimentScore <= -0.3)
                     {
-                        _logger.LogWarning(
-                            "VETOED Buy signal for {Symbol}. News sentiment is too bearish ({Score}).",
+                        if (enforceNewsVeto)
+                        {
+                            _logger.LogWarning(
+                                "VETOED Buy signal for {Symbol}. News sentiment is too bearish ({Score}).",
+                                symbol, sentimentScore);
+                            continue;
+                        }
+
+                        _logger.LogInformation(
+                            "[Log-Only] Would have vetoed Buy signal for {Symbol} due to news ({Score}).",
                             symbol, sentimentScore);
-                        continue;
                     }
 
                     var exists = await _context.Signals.AnyAsync(s =>
