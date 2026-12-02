@@ -228,6 +228,59 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
+    public async Task Portfolio_update_returns_latest_state_after_concurrency_conflict()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var originalPortfolio = await context.Portfolio.SingleAsync();
+        originalPortfolio.InitialBalance = 1_000m;
+        originalPortfolio.CurrentBalance = 1_000m;
+        originalPortfolio.TotalEquity = 1_000m;
+        originalPortfolio.HighWaterMark = 1_000m;
+        originalPortfolio.StartOfDayEquity = 1_000m;
+        originalPortfolio.LastRiskCheckDate = DateTime.UtcNow;
+        context.Trades.Add(new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 100m,
+            Quantity = 1m,
+            TotalValue = 100m,
+            Status = TradeStatus.Executed,
+            ExecutedAt = DateTime.UtcNow,
+            Notes = "test-order"
+        });
+        await context.SaveChangesAsync();
+
+        var broker = new TestBroker
+        {
+            CurrentPriceCallback = async _ =>
+            {
+                await using var concurrentContext = new AppDbContext(options);
+                var concurrentPortfolio =
+                    await concurrentContext.Portfolio.SingleAsync();
+                concurrentPortfolio.CurrentBalance += 50m;
+                await concurrentContext.SaveChangesAsync();
+                return 100m;
+            }
+        };
+        var service = CreateTradingService(context, broker);
+
+        var latestPortfolio = await service.UpdatePortfolioAsync();
+
+        Assert.Equal(1_050m, latestPortfolio.CurrentBalance);
+        Assert.NotSame(originalPortfolio, latestPortfolio);
+        Assert.Equal(EntityState.Detached, context.Entry(originalPortfolio).State);
+    }
+
+    [Fact]
     public async Task Trade_with_symbol_outside_whitelist_is_rejected()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -483,6 +536,7 @@ public sealed class PendingTradeTests
     {
         public Exception? MarketOrderException { get; init; }
         public decimal CurrentPrice { get; init; } = 50_000m;
+        public Func<string, Task<decimal>>? CurrentPriceCallback { get; init; }
         public TradeFill? MarketOrderFill { get; init; }
         public TradeFill? ClosingOrderFill { get; init; }
         public int MarketOrderCalls { get; private set; }
@@ -495,7 +549,7 @@ public sealed class PendingTradeTests
         public Task<decimal> NormalizeQuantityAsync(string symbol, decimal quantity) =>
             Task.FromResult(quantity);
         public Task<decimal> GetCurrentPriceAsync(string symbol) =>
-            Task.FromResult(CurrentPrice);
+            CurrentPriceCallback?.Invoke(symbol) ?? Task.FromResult(CurrentPrice);
         public Task<List<MarketData>> GetHistoricalCandlesAsync(
             string symbol, DateTime from, DateTime to, string timeframe = "1h") =>
             Task.FromResult(new List<MarketData>());

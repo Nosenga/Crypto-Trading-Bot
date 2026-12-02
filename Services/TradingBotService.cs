@@ -658,7 +658,22 @@ namespace TradingBot.Services
 
             CheckRiskLimits(portfolio, hasMissingPrice);
 
-            await _context.SaveChangesAsync();
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                _logger.LogInformation(
+                    "Concurrency conflict on Portfolio update. Using the latest database state.");
+                _context.Entry(portfolio).State = EntityState.Detached;
+                portfolio = await _context.Portfolio
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync()
+                    ?? throw new InvalidOperationException(
+                        "Portfolio was deleted while updating its latest state.");
+            }
+
             return portfolio;
         }
 
