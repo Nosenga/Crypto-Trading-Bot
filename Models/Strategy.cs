@@ -13,7 +13,10 @@ namespace TradingBot.Models
         MomentumBreakout,
         MeanReversion,
         GridTrading,
-        Custom
+        Custom,
+        BollingerReversion,
+        Confluence,
+        VolumeBreakout
     }
 
     public enum StrategyStatus

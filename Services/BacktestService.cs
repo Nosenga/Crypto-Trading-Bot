@@ -307,9 +307,67 @@ namespace TradingBot.Services
                         current.Close >= current.BollingerUpper.Value)
                         return "SELL";
                     break;
+
+                case StrategyType.BollingerReversion:
+                    if (current.BollingerLower.HasValue &&
+                        current.Close <= current.BollingerLower.Value)
+                        return "BUY";
+                    if (current.SMA20.HasValue &&
+                        current.Close >= current.SMA20.Value)
+                        return "SELL";
+                    break;
+
+                case StrategyType.Confluence:
+                    if (current.RSI is decimal overboughtRsi &&
+                        overboughtRsi > 75)
+                        return "SELL";
+
+                    if (current.MACDLine is decimal macdLine &&
+                        current.MACDSignal is decimal macdSignal)
+                    {
+                        if (macdLine < macdSignal)
+                            return "SELL";
+                        if (macdLine > macdSignal &&
+                            current.RSI is decimal rsi &&
+                            rsi > 50 && rsi < 70)
+                            return "BUY";
+                    }
+                    break;
+
+                case StrategyType.VolumeBreakout:
+                    const int volumeLookback = 20;
+                    var volumeSma = CalculateVolumeSMA(
+                        data, index, volumeLookback);
+                    if (volumeSma.HasValue)
+                    {
+                        var maxHighOfLast20 = data
+                            .Skip(index - volumeLookback)
+                            .Take(volumeLookback)
+                            .Max(candle => candle.High);
+                        if (current.Volume > volumeSma.Value * 1.5m &&
+                            current.Close > maxHighOfLast20)
+                            return "BUY";
+                    }
+
+                    if (current.SMA20.HasValue &&
+                        current.Close < current.SMA20.Value)
+                        return "SELL";
+                    break;
             }
 
             return "HOLD";
+        }
+
+        private decimal? CalculateVolumeSMA(
+            List<MarketData> data, int index, int period)
+        {
+            if (period <= 0 || index < period || index >= data.Count)
+                return null;
+
+            return data
+                .Skip(index - period)
+                .Take(period)
+                .Average(candle => candle.Volume);
         }
 
         public async Task<List<BacktestResult>> GetBacktestHistoryAsync()

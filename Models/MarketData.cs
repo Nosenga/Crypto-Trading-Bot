@@ -13,6 +13,10 @@ namespace TradingBot.Models
         [StringLength(20)]
         public string Symbol { get; set; } = string.Empty;
 
+        [Required]
+        [StringLength(10)]
+        public string Timeframe { get; set; } = "1m";
+
         [Column(TypeName = "decimal(18,8)")]
         public decimal Open { get; set; }
 
@@ -36,6 +40,9 @@ namespace TradingBot.Models
         public bool IsClosed { get; set; } = false;
 
         // Technical indicators
+        [Column(TypeName = "decimal(18,8)")]
+        public decimal? ATR { get; set; }
+
         [Column(TypeName = "decimal(18,8)")]
         public decimal? SMA20 { get; set; }
 

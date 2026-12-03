@@ -21,6 +21,7 @@ namespace TradingBot.Services
             _context = context;
             _logger = logger;
             _httpClient = httpClientFactory.CreateClient();
+            _httpClient.Timeout = TimeSpan.FromSeconds(10);
         }
 
         public async Task<double> GetCurrentMarketSentimentAsync()
@@ -62,10 +63,14 @@ namespace TradingBot.Services
                     var lowerTitle = title.ToLower();
                     
                     foreach (var word in BullishWords)
-                        if (lowerTitle.Contains(word)) score += 0.2;
+                        if (Regex.IsMatch(
+                            lowerTitle, $@"\b{Regex.Escape(word)}\b"))
+                            score += 0.2;
 
                     foreach (var word in BearishWords)
-                        if (lowerTitle.Contains(word)) score -= 0.2;
+                        if (Regex.IsMatch(
+                            lowerTitle, $@"\b{Regex.Escape(word)}\b"))
+                            score -= 0.2;
 
                     // Clamp between -1.0 and 1.0
                     score = Math.Max(-1.0, Math.Min(1.0, score));

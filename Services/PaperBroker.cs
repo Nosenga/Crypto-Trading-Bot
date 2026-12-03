@@ -178,10 +178,9 @@ namespace TradingBot.Services
 
             await EnsureFiltersLoadedAsync(symbol);
             var roundedQuantity = RoundQuantity(symbol, quantity);
-            if (roundedQuantity != quantity)
+            if (roundedQuantity <= 0)
                 throw new InvalidOperationException(
-                    $"Order quantity for {symbol} is not aligned with the exchange step size; " +
-                    $"rounded-down quantity would be {roundedQuantity}.");
+                    $"Quantity too small after rounding for {symbol}.");
             quantity = roundedQuantity;
 
             var price = await GetCurrentPriceAsync(symbol);

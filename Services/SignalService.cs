@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using TradingBot.Data;
 using TradingBot.Models;
 
@@ -10,26 +11,40 @@ namespace TradingBot.Services
         private readonly IMarketDataService _marketDataService;
         private readonly INewsService _newsService;
         private readonly ILogger<SignalService> _logger;
+        private readonly IConfiguration _configuration;
 
         public SignalService(
             AppDbContext context,
             IMarketDataService marketDataService,
             INewsService newsService,
-            ILogger<SignalService> logger)
+            ILogger<SignalService> logger,
+            IConfiguration configuration)
         {
             _context = context;
             _marketDataService = marketDataService;
             _newsService = newsService;
             _logger = logger;
+            _configuration = configuration;
         }
 
         public async Task<List<Signal>> GenerateSignalsAsync(string symbol)
         {
+            var allowedSymbols = GetAllowedSymbols();
+            if (string.IsNullOrWhiteSpace(symbol))
+                return new List<Signal>();
+
+            symbol = symbol.Trim().ToUpperInvariant();
+            if (!allowedSymbols.Contains(symbol, StringComparer.Ordinal))
+                return new List<Signal>();
+
+            var enforceNewsVeto = _configuration.GetValue<bool>(
+                "TradingBot:News:EnforceVeto", false);
             var signals = new List<Signal>();
 
             // Phase 2c: Only fetch closed candles
             var data = await _context.MarketData
-                .Where(m => m.Symbol == symbol && m.IsClosed == true) // <--- The CRITICAL FIX
+                .Where(m => m.Symbol == symbol &&
+                    m.Timeframe == "15m" && m.IsClosed)
                 .OrderByDescending(m => m.Timestamp)
                 .Take(100)
                 .ToListAsync();
@@ -55,6 +70,22 @@ namespace TradingBot.Services
             var bbSignal = AnalyzeBollingerSignal(latest);
             if (bbSignal != null) signals.Add(bbSignal);
 
+            // 5. Bollinger mean-reversion strategy
+            var bollingerReversionSignal =
+                AnalyzeBollingerReversionSignal(latest);
+            if (bollingerReversionSignal != null)
+                signals.Add(bollingerReversionSignal);
+
+            // 6. MACD and RSI confluence strategy
+            var confluenceSignal = AnalyzeConfluenceSignal(latest);
+            if (confluenceSignal != null) signals.Add(confluenceSignal);
+
+            // 7. Volume-confirmed breakout strategy
+            var volumeBreakoutSignal =
+                AnalyzeVolumeBreakoutSignal(data, latest);
+            if (volumeBreakoutSignal != null)
+                signals.Add(volumeBreakoutSignal);
+
             // Save signals
             if (signals.Any())
             {
@@ -68,10 +99,17 @@ namespace TradingBot.Services
                          signal.Type == SignalType.StrongBuy) &&
                         sentimentScore <= -0.3)
                     {
-                        _logger.LogWarning(
-                            "VETOED Buy signal for {Symbol}. News sentiment is too bearish ({Score}).",
+                        if (enforceNewsVeto)
+                        {
+                            _logger.LogWarning(
+                                "VETOED Buy signal for {Symbol}. News sentiment is too bearish ({Score}).",
+                                symbol, sentimentScore);
+                            continue;
+                        }
+
+                        _logger.LogInformation(
+                            "[Log-Only] Would have vetoed Buy signal for {Symbol} due to news ({Score}).",
                             symbol, sentimentScore);
-                        continue;
                     }
 
                     var exists = await _context.Signals.AnyAsync(s =>
@@ -268,13 +306,160 @@ namespace TradingBot.Services
             return null;
         }
 
+        private Signal? AnalyzeBollingerReversionSignal(MarketData latest)
+        {
+            if (latest.BollingerLower is decimal lowerBand &&
+                latest.Close <= lowerBand)
+            {
+                return new Signal
+                {
+                    Symbol = latest.Symbol,
+                    Type = SignalType.StrongBuy,
+                    Price = latest.Close,
+                    Confidence = 80,
+                    Source = "Bollinger Reversion",
+                    Reason = "Price touched or crossed the lower Bollinger Band",
+                    CandleTimestamp = latest.Timestamp
+                };
+            }
+
+            if (latest.SMA20 is decimal sma20 &&
+                latest.Close >= sma20)
+            {
+                return new Signal
+                {
+                    Symbol = latest.Symbol,
+                    Type = SignalType.Sell,
+                    Price = latest.Close,
+                    Confidence = 75,
+                    Source = "Bollinger Reversion",
+                    Reason = "Price returned to or crossed above the 20-period SMA",
+                    CandleTimestamp = latest.Timestamp
+                };
+            }
+
+            return null;
+        }
+
+        private Signal? AnalyzeConfluenceSignal(MarketData latest)
+        {
+            if (latest.RSI is decimal rsi && rsi > 75)
+            {
+                return new Signal
+                {
+                    Symbol = latest.Symbol,
+                    Type = SignalType.Sell,
+                    Price = latest.Close,
+                    Confidence = 75,
+                    Source = "Confluence",
+                    Reason = $"RSI is overbought at {rsi:F1}",
+                    CandleTimestamp = latest.Timestamp
+                };
+            }
+
+            if (latest.MACDLine is decimal macdLine &&
+                latest.MACDSignal is decimal macdSignal)
+            {
+                if (macdLine < macdSignal)
+                {
+                    return new Signal
+                    {
+                        Symbol = latest.Symbol,
+                        Type = SignalType.Sell,
+                        Price = latest.Close,
+                        Confidence = 75,
+                        Source = "Confluence",
+                        Reason = "MACD is below its signal line",
+                        CandleTimestamp = latest.Timestamp
+                    };
+                }
+
+                if (macdLine > macdSignal &&
+                    latest.RSI is decimal currentRsi &&
+                    currentRsi > 50 && currentRsi < 70)
+                {
+                    return new Signal
+                    {
+                        Symbol = latest.Symbol,
+                        Type = SignalType.Buy,
+                        Price = latest.Close,
+                        Confidence = 75,
+                        Source = "Confluence",
+                        Reason = $"MACD is above its signal line and RSI is {currentRsi:F1}",
+                        CandleTimestamp = latest.Timestamp
+                    };
+                }
+            }
+
+            return null;
+        }
+
+        private Signal? AnalyzeVolumeBreakoutSignal(
+            List<MarketData> data, MarketData latest)
+        {
+            const int lookback = 20;
+            if (data.Count <= lookback)
+                return null;
+
+            var previousCandles = data
+                .Skip(data.Count - lookback - 1)
+                .Take(lookback)
+                .ToList();
+            var averageVolume = previousCandles.Average(candle => candle.Volume);
+            var previousHigh = previousCandles.Max(candle => candle.High);
+            if (latest.Volume <= averageVolume * 1.5m ||
+                latest.Close <= previousHigh)
+            {
+                if (latest.SMA20 is decimal sma20 &&
+                    latest.Close < sma20)
+                {
+                    return new Signal
+                    {
+                        Symbol = latest.Symbol,
+                        Type = SignalType.Sell,
+                        Price = latest.Close,
+                        Confidence = 70,
+                        Source = "Volume Breakout",
+                        Reason = "Price fell below the 20-period SMA",
+                        CandleTimestamp = latest.Timestamp
+                    };
+                }
+
+                return null;
+            }
+
+            return new Signal
+            {
+                Symbol = latest.Symbol,
+                Type = SignalType.StrongBuy,
+                Price = latest.Close,
+                Confidence = 80,
+                Source = "Volume Breakout",
+                Reason = "Price broke the prior 20-candle high on elevated volume",
+                CandleTimestamp = latest.Timestamp
+            };
+        }
+
         public async Task<List<Signal>> GetActiveSignalsAsync()
         {
+            var allowedSymbols = GetAllowedSymbols();
             return await _context.Signals
-                .Where(s => !s.IsExecuted &&
+                .Where(s => allowedSymbols.Contains(s.Symbol) &&
+                    !s.IsExecuted &&
                     (s.ExpiresAt == null || s.ExpiresAt > DateTime.UtcNow))
                 .OrderByDescending(s => s.Confidence)
                 .ToListAsync();
+        }
+
+        private string[] GetAllowedSymbols()
+        {
+            return (_configuration
+                .GetSection("TradingBot:AllowedSymbols")
+                .Get<string[]>() ?? new[] { "BTCUSDT", "ETHUSDT" })
+                .Where(symbol => !string.IsNullOrWhiteSpace(symbol))
+                .Select(symbol => symbol.Trim().ToUpperInvariant())
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
         }
 
         public async Task<List<Signal>> GetSignalHistoryAsync(int count = 50)

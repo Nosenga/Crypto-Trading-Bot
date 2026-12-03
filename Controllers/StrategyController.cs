@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TradingBot.Data;
 using TradingBot.Models;
+using TradingBot.ViewModels;
 
 namespace TradingBot.Controllers
 {
@@ -26,11 +27,27 @@ namespace TradingBot.Controllers
         public IActionResult Create() => View();
 
         [HttpPost]
-        public async Task<IActionResult> Create(Strategy strategy)
+        public async Task<IActionResult> Create(StrategyViewModel model)
         {
-            if (!ModelState.IsValid) return View(strategy);
+            if (!Enum.IsDefined(model.Type))
+                ModelState.AddModelError(nameof(model.Type), "Select a valid strategy type.");
 
-            strategy.CreatedAt = DateTime.UtcNow;
+            if (!ModelState.IsValid) return View(model);
+
+            var strategy = new Strategy
+            {
+                Name = model.Name,
+                Description = model.Description,
+                Type = model.Type,
+                Symbol = model.Symbol,
+                StopLossPercent = model.StopLossPercent,
+                TakeProfitPercent = model.TakeProfitPercent,
+                RiskPerTradePercent = model.RiskPerTradePercent,
+                MaxPositionSize = model.MaxPositionSize,
+                Parameters = model.Parameters,
+                Status = StrategyStatus.Active,
+                CreatedAt = DateTime.UtcNow
+            };
             _context.Strategies.Add(strategy);
             await _context.SaveChangesAsync();
 

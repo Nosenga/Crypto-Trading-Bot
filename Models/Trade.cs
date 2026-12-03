@@ -74,6 +74,8 @@ namespace TradingBot.Models
         [StringLength(500)]
         public string? Notes { get; set; }
 
+        public string? OcoListId { get; set; }
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         public DateTime? ExecutedAt { get; set; }
         public DateTime? ClosedAt { get; set; }

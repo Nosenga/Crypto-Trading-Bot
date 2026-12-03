@@ -24,11 +24,16 @@ namespace TradingBot.Data
             base.OnModelCreating(modelBuilder);
 
             modelBuilder.Entity<MarketData>()
-                .HasIndex(m => new { m.Symbol, m.Timestamp })
+                .HasIndex(m => new { m.Symbol, m.Timeframe, m.Timestamp })
                 .IsUnique();
 
             modelBuilder.Entity<Trade>()
                 .HasIndex(t => new { t.Symbol, t.Status });
+
+            modelBuilder.Entity<Trade>()
+                .HasIndex(t => new { t.Strategy, t.Symbol })
+                .HasFilter("\"Status\" = 1")
+                .IsUnique();
 
             // SQLite has no database-generated rowversion type, so the token is
             // refreshed by this context whenever a portfolio row is written.
@@ -99,6 +104,51 @@ namespace TradingBot.Data
                     Parameters = "{\"FastPeriod\":12,\"SlowPeriod\":26,\"SignalPeriod\":9}",
                     CreatedAt = new DateTime(2026, 11, 21, 13, 14, 11, 229, DateTimeKind.Utc)
                         .AddTicks(5187)
+                },
+                new Strategy
+                {
+                    Id = 4,
+                    Name = "Bollinger Reversion",
+                    Description = "Mean reversion using Bollinger Band extremes",
+                    Type = StrategyType.BollingerReversion,
+                    Status = StrategyStatus.Active,
+                    Symbol = "BTCUSDT",
+                    StopLossPercent = 2m,
+                    TakeProfitPercent = 4m,
+                    RiskPerTradePercent = 1m,
+                    MaxPositionSize = 10000m,
+                    Parameters = "{}",
+                    CreatedAt = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc)
+                },
+                new Strategy
+                {
+                    Id = 5,
+                    Name = "Confluence Swing",
+                    Description = "Combined MACD and RSI confirmation",
+                    Type = StrategyType.Confluence,
+                    Status = StrategyStatus.Active,
+                    Symbol = "ETHUSDT",
+                    StopLossPercent = 2.5m,
+                    TakeProfitPercent = 5m,
+                    RiskPerTradePercent = 1m,
+                    MaxPositionSize = 10000m,
+                    Parameters = "{}",
+                    CreatedAt = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc)
+                },
+                new Strategy
+                {
+                    Id = 6,
+                    Name = "Volume Breakout",
+                    Description = "Breakout confirmed by increased trading volume",
+                    Type = StrategyType.VolumeBreakout,
+                    Status = StrategyStatus.Active,
+                    Symbol = "BTCUSDT",
+                    StopLossPercent = 3m,
+                    TakeProfitPercent = 6m,
+                    RiskPerTradePercent = 1m,
+                    MaxPositionSize = 10000m,
+                    Parameters = "{}",
+                    CreatedAt = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc)
                 }
             );
         }

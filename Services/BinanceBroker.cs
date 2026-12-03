@@ -301,6 +301,7 @@ public class BinanceBroker : IBrokerClient
                     TakeProfit = takeProfit,
                     Status = TradeStatus.Executed,
                     ExecutedAt = ocoOrder.TransactionTime,
+                    OcoListId = ocoOrder.ListClientOrderId,
                     Notes = $"OCO_CLIENT:{ocoOrder.ListClientOrderId} | " +
                         $"Binance OCO {ocoOrder.Id}; entry price estimated at reconciliation"
                 });
@@ -489,16 +490,18 @@ public class BinanceBroker : IBrokerClient
             var openTrades = await db.Trades
                 .Where(trade =>
                     trade.Status == TradeStatus.Executed &&
-                    trade.Notes != null &&
-                    (trade.Notes.Contains("OCO_CLIENT:") ||
-                     trade.Notes.Contains("OCO_REARM_PENDING:")) &&
-                    !trade.Notes.Contains("close="))
+                        (trade.Notes == null ||
+                         !trade.Notes.Contains("close=")) &&
+                        (trade.OcoListId != null ||
+                         (trade.Notes != null &&
+                          trade.Notes.Contains("OCO_REARM_PENDING:"))))
                 .ToListAsync();
 
             foreach (var trade in openTrades)
             {
+                    var tradeNotes = trade.Notes ?? string.Empty;
                 var rearmMatch = System.Text.RegularExpressions.Regex.Match(
-                    trade.Notes!,
+                        tradeNotes,
                     @"OCO_REARM_PENDING:([^| ]+)");
                 if (rearmMatch.Success)
                 {
@@ -511,6 +514,7 @@ public class BinanceBroker : IBrokerClient
                             trade.Notes, "OCO_REARM_PENDING");
                         trade.Notes = SetNoteValue(
                             trade.Notes, "OCO_CLIENT", rearmClientOrderId);
+                        trade.OcoListId = rearmClientOrderId;
                     }
                     else if (existingOco.Error?.Code == -2013)
                     {
@@ -526,14 +530,12 @@ public class BinanceBroker : IBrokerClient
                     continue;
                 }
 
-                var ocoMatch = System.Text.RegularExpressions.Regex.Match(
-                    trade.Notes!,
-                    @"OCO_CLIENT:([^| ]+)");
-                if (!ocoMatch.Success)
+                var ocoClientOrderId = trade.OcoListId;
+                if (string.IsNullOrEmpty(ocoClientOrderId))
                     continue;
 
                 var ocoResult = await client.SpotApi.Trading.GetOcoOrderAsync(
-                    listClientOrderId: ocoMatch.Groups[1].Value);
+                    listClientOrderId: ocoClientOrderId);
                 if (!ocoResult.Success)
                 {
                     logger.LogWarning(
@@ -674,6 +676,7 @@ public class BinanceBroker : IBrokerClient
                     trade.TotalValue = currentCostBasis - allocatedCost;
                     var replacementClientOrderId =
                         $"{BotOcoClientOrderIdPrefix}{Guid.NewGuid():N}";
+                    trade.OcoListId = null;
                     trade.Notes = RemoveNoteValue(
                         trade.Notes, "OCO_CLIENT");
                     trade.Notes = SetNoteValue(
@@ -758,10 +761,17 @@ public class BinanceBroker : IBrokerClient
                     trade.Notes, "OCO_REARM_PENDING");
                 trade.Notes = SetNoteValue(
                     trade.Notes, "OCO_CLIENT", placedClientOrderId);
+                trade.OcoListId = placedClientOrderId;
                 await db.SaveChangesAsync();
             }
             catch (Exception ex)
             {
+                if (ex is OcoPlacementOutcomeUnknownException unknownPlacement)
+                {
+                    trade.OcoListId = unknownPlacement.ClientOrderId;
+                    await db.SaveChangesAsync();
+                }
+
                 logger.LogCritical(
                     ex,
                     "Could not re-place OCO protection for remaining trade #{Id} ({Symbol})",
@@ -843,12 +853,7 @@ public class BinanceBroker : IBrokerClient
             orderSide = ParseOrderSide(side);
 
             await EnsureFiltersLoadedAsync(symbol);
-            var roundedQuantity = RoundQuantity(symbol, quantity);
-            if (allowWhenKillSwitchActive && roundedQuantity != quantity)
-                throw new InvalidOperationException(
-                    $"Order quantity for {symbol} is not aligned with the exchange step size; " +
-                    $"rounded-down quantity would be {roundedQuantity}.");
-            quantity = roundedQuantity;
+            quantity = RoundQuantity(symbol, quantity);
             if (quantity <= 0)
                 throw new InvalidOperationException(
                     $"Quantity too small after rounding for {symbol}.");
@@ -903,13 +908,13 @@ public class BinanceBroker : IBrokerClient
                 quantity: quantity,
                 newClientOrderId: clientOrderId,
                 orderResponseType: OrderResponseType.Full);
-            var attempts = 0;
+            var rateLimitRetries = 0;
             while (!result.Success &&
                    (result.Error?.Code == -1003 || result.Error?.Code == 418) &&
-                   attempts < 2)
+                   rateLimitRetries < 1)
             {
-                attempts++;
-                await HandleRateLimitAsync(result.Error, attempts);
+                rateLimitRetries++;
+                await HandleRateLimitAsync(result.Error);
                 result = await client.SpotApi.Trading.PlaceOrderAsync(
                     symbol,
                     orderSide,
@@ -1100,6 +1105,7 @@ public class BinanceBroker : IBrokerClient
             return result.Data.Select(k => new MarketData
             {
                 Symbol = symbol,
+                Timeframe = timeframe.ToLowerInvariant(),
                 Open = k.OpenPrice,
                 High = k.HighPrice,
                 Low = k.LowPrice,
@@ -1372,7 +1378,7 @@ public class BinanceBroker : IBrokerClient
     }
 
     private async Task HandleRateLimitAsync(
-        CryptoExchange.Net.Objects.Error? error, int attempt)
+        CryptoExchange.Net.Objects.Error? error)
     {
         if (error is null || (error.Code != -1003 && error.Code != 418))
             return;
@@ -1380,8 +1386,7 @@ public class BinanceBroker : IBrokerClient
         _logger.LogCritical(
             "Binance rate limit hit with code {Code}; backing off before retry",
             error.Code);
-        var delay = TimeSpan.FromSeconds(Math.Pow(2, Math.Min(attempt, 5)));
-        await Task.Delay(delay);
+        await Task.Delay(TimeSpan.FromSeconds(2));
     }
 
     private void EnsureLiveOrdersAreEnabled()

@@ -15,17 +15,20 @@ namespace TradingBot.Controllers
         private readonly ISignalService _signalService;
         private readonly IMarketDataService _marketService;
         private readonly AppDbContext _context;
+        private readonly IConfiguration _configuration;
 
         public DashboardController(
             ITradingBotService tradingService,
             ISignalService signalService,
             IMarketDataService marketService,
-            AppDbContext context)
+            AppDbContext context,
+            IConfiguration configuration)
         {
             _tradingService = tradingService;
             _signalService = signalService;
             _marketService = marketService;
             _context = context;
+            _configuration = configuration;
         }
 
         public async Task<IActionResult> Index()
@@ -33,10 +36,12 @@ namespace TradingBot.Controllers
             var stats = await _tradingService.GetDashboardStatsAsync();
             var signals = await _signalService.GetActiveSignalsAsync();
 
-            var symbols = new List<string>
-            {
-                "BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"
-            };
+            var symbols = (_configuration
+                .GetSection("TradingBot:AllowedSymbols")
+                .Get<string[]>() ?? new[] { "BTCUSDT", "ETHUSDT" })
+                .Select(symbol => symbol.Trim().ToUpperInvariant())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
             var prices = await _marketService.GetPriceUpdatesAsync(symbols);
 
             var viewModel = new DashboardViewModel

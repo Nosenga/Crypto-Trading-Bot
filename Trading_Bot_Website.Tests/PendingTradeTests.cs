@@ -228,6 +228,145 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
+    public async Task Portfolio_update_returns_latest_state_after_concurrency_conflict()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var originalPortfolio = await context.Portfolio.SingleAsync();
+        originalPortfolio.InitialBalance = 1_000m;
+        originalPortfolio.CurrentBalance = 1_000m;
+        originalPortfolio.TotalEquity = 1_000m;
+        originalPortfolio.HighWaterMark = 1_000m;
+        originalPortfolio.StartOfDayEquity = 1_000m;
+        originalPortfolio.LastRiskCheckDate = DateTime.UtcNow;
+        context.Trades.Add(new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 100m,
+            Quantity = 1m,
+            TotalValue = 100m,
+            Status = TradeStatus.Executed,
+            ExecutedAt = DateTime.UtcNow,
+            Notes = "test-order"
+        });
+        await context.SaveChangesAsync();
+
+        var broker = new TestBroker
+        {
+            CurrentPriceCallback = async _ =>
+            {
+                await using var concurrentContext = new AppDbContext(options);
+                var concurrentPortfolio =
+                    await concurrentContext.Portfolio.SingleAsync();
+                concurrentPortfolio.CurrentBalance += 50m;
+                await concurrentContext.SaveChangesAsync();
+                return 100m;
+            }
+        };
+        var service = CreateTradingService(context, broker);
+
+        var latestPortfolio = await service.UpdatePortfolioAsync();
+
+        Assert.Equal(1_050m, latestPortfolio.CurrentBalance);
+        Assert.NotSame(originalPortfolio, latestPortfolio);
+        Assert.Equal(EntityState.Detached, context.Entry(originalPortfolio).State);
+    }
+
+    [Fact]
+    public async Task Stop_loss_trails_up_by_two_atr_without_loosening()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        context.Trades.AddRange(
+            new Trade
+            {
+                Symbol = "BTCUSDT",
+                Type = TradeType.Buy,
+                EntryPrice = 90m,
+                Quantity = 1m,
+                TotalValue = 90m,
+                StopLoss = 90m,
+                Status = TradeStatus.Executed,
+                ExecutedAt = DateTime.UtcNow,
+                Notes = "trail-test-1"
+            },
+            new Trade
+            {
+                Symbol = "BTCUSDT",
+                Type = TradeType.Buy,
+                EntryPrice = 98m,
+                Quantity = 1m,
+                TotalValue = 98m,
+                StopLoss = 98m,
+                Status = TradeStatus.Executed,
+                ExecutedAt = DateTime.UtcNow,
+                Notes = "trail-test-2"
+            },
+            new Trade
+            {
+                Symbol = "BTCUSDT",
+                Type = TradeType.Buy,
+                EntryPrice = 90m,
+                Quantity = 1m,
+                TotalValue = 90m,
+                Status = TradeStatus.Executed,
+                ExecutedAt = DateTime.UtcNow,
+                Notes = "trail-test-3"
+            });
+        context.MarketData.Add(new MarketData
+        {
+            Symbol = "BTCUSDT",
+            Timeframe = "15m",
+            Open = 99m,
+            High = 101m,
+            Low = 98m,
+            Close = 100m,
+            Volume = 1m,
+            Timestamp = DateTime.UtcNow,
+            CloseTime = DateTime.UtcNow.AddMinutes(1),
+            IsClosed = true,
+            ATR = 2m
+        });
+        await context.SaveChangesAsync();
+
+        var trades = await context.Trades
+            .OrderBy(trade => trade.Id)
+            .ToListAsync();
+        var service = CreateTradingService(
+            context, new TestBroker { CurrentPrice = 100m });
+
+        var anyClosed = await service.CheckStopLossAndTakeProfitAsync();
+
+        Assert.False(anyClosed);
+        Assert.Equal(96m, trades[0].StopLoss);
+        Assert.Equal(98m, trades[1].StopLoss);
+        Assert.Equal(3, trades.Count);
+
+        context.ChangeTracker.Clear();
+        var persistedTrades = await context.Trades
+            .OrderBy(trade => trade.Id)
+            .ToListAsync();
+        Assert.Equal(96m, persistedTrades[0].StopLoss);
+        Assert.Equal(98m, persistedTrades[1].StopLoss);
+        Assert.Equal(96m, persistedTrades[2].StopLoss);
+    }
+
+    [Fact]
     public async Task Trade_with_symbol_outside_whitelist_is_rejected()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -247,6 +386,131 @@ public sealed class PendingTradeTests
 
         Assert.Contains("not in the allowed trading whitelist", exception.Message);
         Assert.Equal(0, broker.MarketOrderCalls);
+    }
+
+    [Fact]
+    public async Task Configured_whitelist_controls_allowed_trade_symbols()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var service = CreateTradingService(
+            context, new TestBroker(), allowedSymbols: new[] { "BTCUSDT" });
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.ExecuteTradeAsync("ETHUSDT", TradeType.Buy, 0.001m));
+
+        Assert.Contains("not in the allowed trading whitelist", exception.Message);
+    }
+
+    [Fact]
+    public async Task Signal_generation_skips_non_whitelisted_symbols()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var now = DateTime.UtcNow;
+        var candles = Enumerable.Range(0, 50)
+            .Select(index => new MarketData
+            {
+                Symbol = "BNBUSDT",
+                Open = 100m,
+                High = 101m,
+                Low = 99m,
+                Close = 100m,
+                Volume = 1m,
+                Timestamp = now.AddMinutes(index),
+                CloseTime = now.AddMinutes(index + 1),
+                IsClosed = true,
+                SMA20 = index == 49 ? 101m : 100m,
+                SMA50 = 100m
+            });
+        context.MarketData.AddRange(candles);
+        await context.SaveChangesAsync();
+
+        var newsService = new TestNewsService();
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["TradingBot:AllowedSymbols:0"] = "BTCUSDT",
+                ["TradingBot:AllowedSymbols:1"] = "ETHUSDT"
+            })
+            .Build();
+        var service = new SignalService(
+            context,
+            new TestMarketDataService(),
+            newsService,
+            NullLogger<SignalService>.Instance,
+            configuration);
+
+        var signals = await service.GenerateSignalsAsync("BNBUSDT");
+
+        Assert.Empty(signals);
+        Assert.Equal(0, await context.Signals.CountAsync());
+        Assert.Equal(0, newsService.CallCount);
+    }
+
+    [Fact]
+    public async Task Active_signals_are_filtered_to_configured_symbols()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+        context.Signals.AddRange(
+            new Signal
+            {
+                Symbol = "BTCUSDT",
+                Type = SignalType.Buy,
+                Price = 50_000m,
+                Confidence = 80,
+                Source = "test",
+                CandleTimestamp = DateTime.UtcNow
+            },
+            new Signal
+            {
+                Symbol = "BNBUSDT",
+                Type = SignalType.Buy,
+                Price = 500m,
+                Confidence = 90,
+                Source = "test",
+                CandleTimestamp = DateTime.UtcNow.AddMinutes(1)
+            });
+        await context.SaveChangesAsync();
+
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["TradingBot:AllowedSymbols:0"] = "BTCUSDT",
+                ["TradingBot:AllowedSymbols:1"] = "ETHUSDT"
+            })
+            .Build();
+        var service = new SignalService(
+            context,
+            new TestMarketDataService(),
+            new TestNewsService(),
+            NullLogger<SignalService>.Instance,
+            configuration);
+
+        var signals = await service.GetActiveSignalsAsync();
+
+        Assert.Collection(signals, signal => Assert.Equal("BTCUSDT", signal.Symbol));
     }
 
     [Fact]
@@ -330,6 +594,68 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
+    public async Task Close_trade_aborts_market_sell_when_oco_cancellation_fails()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+        var trade = new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 50_000m,
+            Quantity = 0.001m,
+            TotalValue = 50m,
+            Status = TradeStatus.Executed,
+            ExecutedAt = DateTime.UtcNow,
+            OcoListId = "oco-list-client-id",
+            Notes = "test-order"
+        };
+        context.Trades.Add(trade);
+        await context.SaveChangesAsync();
+
+        var broker = new TestBroker { OcoCancellationResult = false };
+        var service = CreateTradingService(context, broker);
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.CloseTradeAsync(trade.Id));
+
+        Assert.Equal(
+            "Failed to cancel OCO. Aborting close to prevent double-sell.",
+            exception.Message);
+        Assert.Equal("oco-list-client-id", broker.LastCancelledOcoId);
+        Assert.Equal(0, broker.ClosingOrderCalls);
+        Assert.Equal(TradeStatus.Executed, trade.Status);
+    }
+
+    [Fact]
+    public async Task Execute_trade_persists_placed_oco_list_id()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var broker = new TestBroker { OcoOrderId = "placed-oco-list-id" };
+        var service = CreateTradingService(context, broker);
+        var trade = await service.ExecuteTradeAsync(
+            "BTCUSDT", TradeType.Buy, 0.001m,
+            stopLoss: 49_000m, takeProfit: 51_000m);
+
+        Assert.Equal("placed-oco-list-id", trade.OcoListId);
+        Assert.Equal("placed-oco-list-id",
+            (await context.Trades.SingleAsync()).OcoListId);
+    }
+
+    [Fact]
     public async Task Close_trade_uses_actual_fill_price_and_fee()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -370,6 +696,61 @@ public sealed class PendingTradeTests
         Assert.Equal(898.99m, trade.ProfitLoss);
         Assert.Equal(startingBalance + 50_948.99m,
             (await context.Portfolio.SingleAsync()).CurrentBalance);
+    }
+
+    [Fact]
+    public async Task Close_trade_passes_original_quantity_and_records_actual_quantity_sold()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+        var trade = new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 50_000m,
+            Quantity = 0.9995m,
+            TotalValue = 50_000m,
+            Fees = 50m,
+            Status = TradeStatus.Executed,
+            ExecutedAt = DateTime.UtcNow,
+            Notes = "test-order"
+        };
+        context.Trades.Add(trade);
+        await context.SaveChangesAsync();
+
+        var broker = new TestBroker
+        {
+            ClosingOrderFill = new TradeFill(
+                "test-close", 0.999m, 51_000m, 0.01m, "USDT")
+        };
+        var service = CreateTradingService(context, broker);
+        await service.CloseTradeAsync(trade.Id);
+
+        Assert.Equal(0.9995m, broker.LastClosingQuantity);
+        Assert.Equal(0.999m, trade.Quantity);
+        Assert.Equal(TradeStatus.Closed, trade.Status);
+    }
+
+    [Fact]
+    public async Task Paper_broker_closes_with_rounded_quantity_and_rejects_zero_quantity()
+    {
+        var priceFeed = new TestPriceFeed();
+        var broker = new PaperBroker(new TestSafetyService(), priceFeed);
+        await broker.InitializeAsync(new[] { "BTCUSDT" });
+
+        var fill = await broker.PlaceClosingMarketOrderAsync(
+            "BTCUSDT", "SELL", 0.0105m);
+
+        Assert.Equal(0.010m, fill.ExecutedQuantity);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => broker.PlaceClosingMarketOrderAsync(
+                "BTCUSDT", "SELL", 0.0005m));
     }
 
     [Fact]
@@ -431,14 +812,22 @@ public sealed class PendingTradeTests
     private static TradingBotService CreateTradingService(
         AppDbContext context,
         TestBroker broker,
-        TestSafetyService? safety = null)
+        TestSafetyService? safety = null,
+        string[]? allowedSymbols = null)
     {
+        var settings = new Dictionary<string, string?>
+        {
+            ["TradingBot:MaxPositionSize"] = "1000",
+            ["TradingBot:MaxOpenPositions"] = "10"
+        };
+        if (allowedSymbols is not null)
+        {
+            for (var index = 0; index < allowedSymbols.Length; index++)
+                settings[$"TradingBot:AllowedSymbols:{index}"] = allowedSymbols[index];
+        }
+
         var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["TradingBot:MaxPositionSize"] = "1000",
-                ["TradingBot:MaxOpenPositions"] = "10"
-            })
+            .AddInMemoryCollection(settings)
             .Build();
 
         return new TradingBotService(
@@ -454,10 +843,16 @@ public sealed class PendingTradeTests
     {
         public Exception? MarketOrderException { get; init; }
         public decimal CurrentPrice { get; init; } = 50_000m;
+        public Func<string, Task<decimal>>? CurrentPriceCallback { get; init; }
         public TradeFill? MarketOrderFill { get; init; }
         public TradeFill? ClosingOrderFill { get; init; }
         public int MarketOrderCalls { get; private set; }
+        public int ClosingOrderCalls { get; private set; }
         public string? LastClientOrderId { get; private set; }
+        public decimal? LastClosingQuantity { get; private set; }
+        public string? OcoOrderId { get; init; }
+        public bool OcoCancellationResult { get; init; } = true;
+        public string? LastCancelledOcoId { get; private set; }
         public TradeFill? OrderByClientId { get; init; }
         public string? LastLookupClientOrderId { get; private set; }
         public Exception? OrderLookupException { get; init; }
@@ -466,7 +861,7 @@ public sealed class PendingTradeTests
         public Task<decimal> NormalizeQuantityAsync(string symbol, decimal quantity) =>
             Task.FromResult(quantity);
         public Task<decimal> GetCurrentPriceAsync(string symbol) =>
-            Task.FromResult(CurrentPrice);
+            CurrentPriceCallback?.Invoke(symbol) ?? Task.FromResult(CurrentPrice);
         public Task<List<MarketData>> GetHistoricalCandlesAsync(
             string symbol, DateTime from, DateTime to, string timeframe = "1h") =>
             Task.FromResult(new List<MarketData>());
@@ -485,9 +880,13 @@ public sealed class PendingTradeTests
         }
 
         public Task<TradeFill> PlaceClosingMarketOrderAsync(
-            string symbol, string side, decimal quantity) =>
-            Task.FromResult(ClosingOrderFill ??
+            string symbol, string side, decimal quantity)
+        {
+            ClosingOrderCalls++;
+            LastClosingQuantity = quantity;
+            return Task.FromResult(ClosingOrderFill ??
                 new TradeFill("test-close-order", quantity, 50_000m, 0m, "USDT"));
+        }
         public Task<string> PlaceLimitOrderAsync(
             string symbol, string side, decimal quantity, decimal price) =>
             Task.FromResult("test-limit-order");
@@ -496,15 +895,18 @@ public sealed class PendingTradeTests
         public Task<string> PlaceOcoOrderAsync(
             string symbol, string side, decimal quantity,
             decimal stopPrice, decimal limitPrice, string? clientOrderId = null) =>
-            Task.FromResult(clientOrderId ?? "test-oco");
+            Task.FromResult(OcoOrderId ?? clientOrderId ?? "test-oco");
         public Task<(decimal StopPrice, decimal LimitPrice)> NormalizeOcoPricesAsync(
             string symbol, decimal stopPrice, decimal limitPrice) =>
             Task.FromResult((stopPrice, limitPrice));
         public Task SyncOpenTradesAsync(AppDbContext db, ILogger logger) =>
             Task.CompletedTask;
         public Task<bool> CancelOrderAsync(string orderId) => Task.FromResult(true);
-        public Task<bool> CancelOcoAsync(string symbol, string listClientOrderId) =>
-            Task.FromResult(true);
+        public Task<bool> CancelOcoAsync(string symbol, string listClientOrderId)
+        {
+            LastCancelledOcoId = listClientOrderId;
+            return Task.FromResult(OcoCancellationResult);
+        }
         public Task<object> GetOrderStatusAsync(string orderId) =>
             Task.FromResult<object>(new { Id = orderId, Status = "FILLED" });
         public Task<TradeFill?> GetOrderByClientIdAsync(
@@ -533,6 +935,37 @@ public sealed class PendingTradeTests
         public Task RefreshRecentCandlesAsync(
             string symbol, string timeframe = "1m", int limit = 100) =>
             Task.CompletedTask;
+    }
+
+    private sealed class TestNewsService : INewsService
+    {
+        public int CallCount { get; private set; }
+
+        public Task<double> GetCurrentMarketSentimentAsync()
+        {
+            CallCount++;
+            return Task.FromResult(0.0);
+        }
+    }
+
+    private sealed class TestPriceFeed : IPriceFeed
+    {
+        public Task<decimal> GetCurrentPriceAsync(string symbol) =>
+            Task.FromResult(50_000m);
+
+        public Task<Dictionary<string, decimal>> GetTickersAsync(
+            IEnumerable<string> symbols) =>
+            Task.FromResult(new Dictionary<string, decimal>());
+
+        public Task<List<MarketData>> GetHistoricalCandlesAsync(
+            string symbol, DateTime from, DateTime to, string timeframe = "1h") =>
+            Task.FromResult(new List<MarketData>());
+
+        public Task<Dictionary<string, (decimal StepSize, decimal MinNotional, decimal TickSize)>>
+            GetExchangeFiltersAsync(IEnumerable<string> symbols) =>
+            Task.FromResult(symbols.ToDictionary(
+                symbol => symbol,
+                _ => (0.001m, 10m, 0.01m)));
     }
 
     private sealed class TestSafetyService : ISafetyService

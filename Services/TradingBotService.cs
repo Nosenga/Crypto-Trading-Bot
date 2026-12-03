@@ -11,13 +11,6 @@ namespace TradingBot.Services
     {
         private const string ShadowModeTradeMarker = "SHADOW_MODE";
         private static readonly SemaphoreSlim _tradeLock = new(1, 1);
-        private static readonly HashSet<string> AllowedSymbols = new(
-            new[]
-            {
-                "BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT",
-                "ADAUSDT", "XRPUSDT", "DOTUSDT", "DOGEUSDT"
-            },
-            StringComparer.OrdinalIgnoreCase);
 
         private readonly AppDbContext _context;
         private readonly IMarketDataService _marketDataService;
@@ -126,12 +119,17 @@ namespace TradingBot.Services
             string? strategy, decimal? stopLoss, decimal? takeProfit,
             double confidence, string? signalSource)
         {
-            if (!AllowedSymbols.Contains(symbol))
+            symbol = symbol.Trim().ToUpperInvariant();
+            var allowedSymbols = _configuration
+                .GetSection("TradingBot:AllowedSymbols")
+                .Get<string[]>() ?? new[] { "BTCUSDT", "ETHUSDT" };
+            if (!allowedSymbols
+                .Select(allowedSymbol => allowedSymbol.Trim())
+                .Contains(symbol, StringComparer.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
                     $"Symbol {symbol} is not in the allowed trading whitelist.");
             }
-            symbol = symbol.ToUpperInvariant();
 
             // Kill switch blocks all order paths, including manual trades.
             if (_safety.IsKillSwitchActive)
@@ -336,11 +334,13 @@ namespace TradingBot.Services
                 {
                     var ocoClientOrderId = await _brokerClient.PlaceOcoOrderAsync(
                         symbol, "SELL", quantity, stopLoss.Value, takeProfit.Value);
+                    trade.OcoListId = ocoClientOrderId;
                     trade.Notes = $"{trade.Notes} | OCO_CLIENT:{ocoClientOrderId}";
                     await _context.SaveChangesAsync();
                 }
                 catch (OcoPlacementOutcomeUnknownException ex)
                 {
+                    trade.OcoListId = ex.ClientOrderId;
                     trade.Notes = $"{trade.Notes} | OCO_CLIENT:{ex.ClientOrderId}";
                     await _context.SaveChangesAsync();
 
@@ -444,21 +444,17 @@ namespace TradingBot.Services
             }
 
             var closeSide = trade.Type == TradeType.Buy ? "SELL" : "BUY";
-            var ocoMatch = System.Text.RegularExpressions.Regex.Match(
-                trade.Notes ?? string.Empty,
-                @"OCO_CLIENT:([^| ]+)|OCO:\s*(\d+)");
-            if (ocoMatch.Success)
+            if (!string.IsNullOrEmpty(trade.OcoListId))
             {
-                var ocoId = ocoMatch.Groups[1].Success
-                    ? ocoMatch.Groups[1].Value
-                    : ocoMatch.Groups[2].Value;
                 var cancelled = await _brokerClient.CancelOcoAsync(
-                    trade.Symbol, ocoId);
+                    trade.Symbol, trade.OcoListId);
                 if (!cancelled)
                 {
                     _logger.LogWarning(
-                        "Failed to cancel OCO {Id} for trade #{TradeId}. Proceeding may fail.",
-                        ocoId, trade.Id);
+                        "Failed to cancel OCO {Id} for trade #{TradeId}; aborting close.",
+                        trade.OcoListId, trade.Id);
+                    throw new InvalidOperationException(
+                        "Failed to cancel OCO. Aborting close to prevent double-sell.");
                 }
             }
 
@@ -660,7 +656,22 @@ namespace TradingBot.Services
 
             CheckRiskLimits(portfolio, hasMissingPrice);
 
-            await _context.SaveChangesAsync();
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                _logger.LogInformation(
+                    "Concurrency conflict on Portfolio update. Using the latest database state.");
+                _context.Entry(portfolio).State = EntityState.Detached;
+                portfolio = await _context.Portfolio
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync()
+                    ?? throw new InvalidOperationException(
+                        "Portfolio was deleted while updating its latest state.");
+            }
+
             return portfolio;
         }
 
@@ -803,9 +814,6 @@ namespace TradingBot.Services
 
     foreach (var trade in openTrades)
     {
-        if (!trade.StopLoss.HasValue && !trade.TakeProfit.HasValue)
-            continue;
-
         decimal currentPrice;
         try
         {
@@ -848,6 +856,31 @@ namespace TradingBot.Services
                     anyClosed = true;
                 }
             }
+            else
+            {
+                var marketData = await _context.MarketData
+                    .Where(data =>
+                        data.Symbol == trade.Symbol &&
+                        data.Timeframe == "15m" &&
+                        data.IsClosed)
+                    .OrderByDescending(data => data.Timestamp)
+                    .FirstOrDefaultAsync();
+                if (marketData?.ATR is not > 0m)
+                    continue;
+
+                var trailingDistance = marketData.ATR.Value * 2.0m;
+                var newStopLoss = currentPrice - trailingDistance;
+                if (newStopLoss > 0 &&
+                    (trade.StopLoss is null ||
+                     newStopLoss > trade.StopLoss.Value))
+                {
+                    trade.StopLoss = newStopLoss;
+                    await _context.SaveChangesAsync();
+                    _logger.LogInformation(
+                        "Trailing stop updated for trade #{Id} to {NewSL}",
+                        trade.Id, newStopLoss);
+                }
+            }
         }
         // Phase 1: long-only spot. Short SL/TP logic removed.
         // If a Sell-type trade ever exists in the DB (legacy data), it will
@@ -878,8 +911,17 @@ namespace TradingBot.Services
 
             if (!activeStrategies.Any()) return 0;
 
+            var allowedSymbols = _configuration
+                .GetSection("TradingBot:AllowedSymbols")
+                .Get<string[]>() ?? new[] { "BTCUSDT", "ETHUSDT" };
+            allowedSymbols = allowedSymbols
+                .Where(symbol => !string.IsNullOrWhiteSpace(symbol))
+                .Select(symbol => symbol.Trim().ToUpperInvariant())
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
             var pendingSignals = await _context.Signals
-                .Where(s => !s.IsExecuted &&
+                .Where(s => allowedSymbols.Contains(s.Symbol) &&
+                    !s.IsExecuted &&
                     (s.ExpiresAt == null || s.ExpiresAt > DateTime.UtcNow))
                 .OrderByDescending(s => s.GeneratedAt)
                 .ToListAsync();
@@ -1023,6 +1065,9 @@ namespace TradingBot.Services
             StrategyType.RSI => "RSI",
             StrategyType.MACD => "MACD",
             StrategyType.BollingerBands => "Bollinger Bands",
+            StrategyType.BollingerReversion => "Bollinger Reversion",
+            StrategyType.Confluence => "Confluence",
+            StrategyType.VolumeBreakout => "Volume Breakout",
             _ => null
         };
 
