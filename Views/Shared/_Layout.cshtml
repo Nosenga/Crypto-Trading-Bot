@@ -42,7 +42,11 @@
     <div id="src" aria-live="polite">Decorative background</div>
 
     <nav class="top" data-nav aria-label="Main navigation">
-        <b>tradingbot</b>
+        <a asp-controller="Dashboard" asp-action="Index"
+           style="display: flex; align-items: center; gap: 8px; text-decoration: none;">
+            <img src="~/logo.svg" alt="Logo" style="width: 24px; height: 24px;" />
+            <b style="color: var(--tx); margin: 0;">tradingbot</b>
+        </a>
         <a asp-controller="Dashboard" asp-action="Index"
            class="@(currentController == "Dashboard" ? "on" : null)">Overview</a>
         <a asp-controller="Strategy" asp-action="Index"
