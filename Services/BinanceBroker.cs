@@ -908,13 +908,13 @@ public class BinanceBroker : IBrokerClient
                 quantity: quantity,
                 newClientOrderId: clientOrderId,
                 orderResponseType: OrderResponseType.Full);
-            var attempts = 0;
+            var rateLimitRetries = 0;
             while (!result.Success &&
                    (result.Error?.Code == -1003 || result.Error?.Code == 418) &&
-                   attempts < 2)
+                   rateLimitRetries < 1)
             {
-                attempts++;
-                await HandleRateLimitAsync(result.Error, attempts);
+                rateLimitRetries++;
+                await HandleRateLimitAsync(result.Error);
                 result = await client.SpotApi.Trading.PlaceOrderAsync(
                     symbol,
                     orderSide,
@@ -1378,7 +1378,7 @@ public class BinanceBroker : IBrokerClient
     }
 
     private async Task HandleRateLimitAsync(
-        CryptoExchange.Net.Objects.Error? error, int attempt)
+        CryptoExchange.Net.Objects.Error? error)
     {
         if (error is null || (error.Code != -1003 && error.Code != 418))
             return;
@@ -1386,8 +1386,7 @@ public class BinanceBroker : IBrokerClient
         _logger.LogCritical(
             "Binance rate limit hit with code {Code}; backing off before retry",
             error.Code);
-        var delay = TimeSpan.FromSeconds(Math.Pow(2, Math.Min(attempt, 5)));
-        await Task.Delay(delay);
+        await Task.Delay(TimeSpan.FromSeconds(2));
     }
 
     private void EnsureLiveOrdersAreEnabled()

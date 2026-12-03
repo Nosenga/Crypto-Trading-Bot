@@ -9,11 +9,14 @@ namespace TradingBot.Controllers
     public class AccountController : Controller
     {
         private readonly IConfiguration _configuration;
-        private static readonly Dictionary<string, (int Count, DateTime WindowStart)> _loginAttempts = new();
+        private static readonly Dictionary<string, (
+            int Count, DateTime WindowStart, DateTime LastAttempt)> _loginAttempts = new();
         private static readonly object _attemptsLock = new();
         private static readonly string DummyPasswordHash =
             PasswordHasher.Hash(Guid.NewGuid().ToString("N"));
         private const int MaxAttemptsPerMinute = 5;
+        private static readonly TimeSpan LoginAttemptRetention =
+            TimeSpan.FromMinutes(15);
 
         public AccountController(IConfiguration configuration)
         {
@@ -94,15 +97,29 @@ namespace TradingBot.Controllers
             lock (_attemptsLock)
             {
                 var now = DateTime.UtcNow;
+                foreach (var staleIp in _loginAttempts
+                    .Where(attempt =>
+                        now - attempt.Value.LastAttempt >= LoginAttemptRetention)
+                    .Select(attempt => attempt.Key)
+                    .ToArray())
+                {
+                    _loginAttempts.Remove(staleIp);
+                }
+
                 if (!_loginAttempts.TryGetValue(ip, out var entry) ||
                     (now - entry.WindowStart).TotalMinutes >= 1)
                 {
-                    _loginAttempts[ip] = (1, now);
+                    _loginAttempts[ip] = (1, now, now);
                     return true;
                 }
                 if (entry.Count >= MaxAttemptsPerMinute)
+                {
+                    _loginAttempts[ip] = (
+                        entry.Count, entry.WindowStart, now);
                     return false;
-                _loginAttempts[ip] = (entry.Count + 1, entry.WindowStart);
+                }
+                _loginAttempts[ip] = (
+                    entry.Count + 1, entry.WindowStart, now);
                 return true;
             }
         }
