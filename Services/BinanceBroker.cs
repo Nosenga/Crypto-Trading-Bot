@@ -843,12 +843,7 @@ public class BinanceBroker : IBrokerClient
             orderSide = ParseOrderSide(side);
 
             await EnsureFiltersLoadedAsync(symbol);
-            var roundedQuantity = RoundQuantity(symbol, quantity);
-            if (allowWhenKillSwitchActive && roundedQuantity != quantity)
-                throw new InvalidOperationException(
-                    $"Order quantity for {symbol} is not aligned with the exchange step size; " +
-                    $"rounded-down quantity would be {roundedQuantity}.");
-            quantity = roundedQuantity;
+            quantity = RoundQuantity(symbol, quantity);
             if (quantity <= 0)
                 throw new InvalidOperationException(
                     $"Quantity too small after rounding for {symbol}.");

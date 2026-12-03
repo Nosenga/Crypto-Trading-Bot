@@ -636,6 +636,61 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
+    public async Task Close_trade_passes_original_quantity_and_records_actual_quantity_sold()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+        var trade = new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 50_000m,
+            Quantity = 0.9995m,
+            TotalValue = 50_000m,
+            Fees = 50m,
+            Status = TradeStatus.Executed,
+            ExecutedAt = DateTime.UtcNow,
+            Notes = "test-order"
+        };
+        context.Trades.Add(trade);
+        await context.SaveChangesAsync();
+
+        var broker = new TestBroker
+        {
+            ClosingOrderFill = new TradeFill(
+                "test-close", 0.999m, 51_000m, 0.01m, "USDT")
+        };
+        var service = CreateTradingService(context, broker);
+        await service.CloseTradeAsync(trade.Id);
+
+        Assert.Equal(0.9995m, broker.LastClosingQuantity);
+        Assert.Equal(0.999m, trade.Quantity);
+        Assert.Equal(TradeStatus.Closed, trade.Status);
+    }
+
+    [Fact]
+    public async Task Paper_broker_closes_with_rounded_quantity_and_rejects_zero_quantity()
+    {
+        var priceFeed = new TestPriceFeed();
+        var broker = new PaperBroker(new TestSafetyService(), priceFeed);
+        await broker.InitializeAsync(new[] { "BTCUSDT" });
+
+        var fill = await broker.PlaceClosingMarketOrderAsync(
+            "BTCUSDT", "SELL", 0.0105m);
+
+        Assert.Equal(0.010m, fill.ExecutedQuantity);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => broker.PlaceClosingMarketOrderAsync(
+                "BTCUSDT", "SELL", 0.0005m));
+    }
+
+    [Fact]
     public async Task Manual_close_after_partial_oco_preserves_cumulative_pnl_and_fees()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -730,6 +785,7 @@ public sealed class PendingTradeTests
         public TradeFill? ClosingOrderFill { get; init; }
         public int MarketOrderCalls { get; private set; }
         public string? LastClientOrderId { get; private set; }
+        public decimal? LastClosingQuantity { get; private set; }
         public TradeFill? OrderByClientId { get; init; }
         public string? LastLookupClientOrderId { get; private set; }
         public Exception? OrderLookupException { get; init; }
@@ -757,9 +813,12 @@ public sealed class PendingTradeTests
         }
 
         public Task<TradeFill> PlaceClosingMarketOrderAsync(
-            string symbol, string side, decimal quantity) =>
-            Task.FromResult(ClosingOrderFill ??
+            string symbol, string side, decimal quantity)
+        {
+            LastClosingQuantity = quantity;
+            return Task.FromResult(ClosingOrderFill ??
                 new TradeFill("test-close-order", quantity, 50_000m, 0m, "USDT"));
+        }
         public Task<string> PlaceLimitOrderAsync(
             string symbol, string side, decimal quantity, decimal price) =>
             Task.FromResult("test-limit-order");
@@ -816,6 +875,26 @@ public sealed class PendingTradeTests
             CallCount++;
             return Task.FromResult(0.0);
         }
+    }
+
+    private sealed class TestPriceFeed : IPriceFeed
+    {
+        public Task<decimal> GetCurrentPriceAsync(string symbol) =>
+            Task.FromResult(50_000m);
+
+        public Task<Dictionary<string, decimal>> GetTickersAsync(
+            IEnumerable<string> symbols) =>
+            Task.FromResult(new Dictionary<string, decimal>());
+
+        public Task<List<MarketData>> GetHistoricalCandlesAsync(
+            string symbol, DateTime from, DateTime to, string timeframe = "1h") =>
+            Task.FromResult(new List<MarketData>());
+
+        public Task<Dictionary<string, (decimal StepSize, decimal MinNotional, decimal TickSize)>>
+            GetExchangeFiltersAsync(IEnumerable<string> symbols) =>
+            Task.FromResult(symbols.ToDictionary(
+                symbol => symbol,
+                _ => (0.001m, 10m, 0.01m)));
     }
 
     private sealed class TestSafetyService : ISafetyService
