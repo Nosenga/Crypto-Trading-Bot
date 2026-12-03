@@ -30,6 +30,11 @@ namespace TradingBot.Data
             modelBuilder.Entity<Trade>()
                 .HasIndex(t => new { t.Symbol, t.Status });
 
+            modelBuilder.Entity<Trade>()
+                .HasIndex(t => new { t.Strategy, t.Symbol })
+                .HasFilter("\"Status\" = 1")
+                .IsUnique();
+
             // SQLite has no database-generated rowversion type, so the token is
             // refreshed by this context whenever a portfolio row is written.
             modelBuilder.Entity<Portfolio>()

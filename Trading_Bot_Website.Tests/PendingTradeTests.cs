@@ -594,6 +594,68 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
+    public async Task Close_trade_aborts_market_sell_when_oco_cancellation_fails()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+        var trade = new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 50_000m,
+            Quantity = 0.001m,
+            TotalValue = 50m,
+            Status = TradeStatus.Executed,
+            ExecutedAt = DateTime.UtcNow,
+            OcoListId = "oco-list-client-id",
+            Notes = "test-order"
+        };
+        context.Trades.Add(trade);
+        await context.SaveChangesAsync();
+
+        var broker = new TestBroker { OcoCancellationResult = false };
+        var service = CreateTradingService(context, broker);
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.CloseTradeAsync(trade.Id));
+
+        Assert.Equal(
+            "Failed to cancel OCO. Aborting close to prevent double-sell.",
+            exception.Message);
+        Assert.Equal("oco-list-client-id", broker.LastCancelledOcoId);
+        Assert.Equal(0, broker.ClosingOrderCalls);
+        Assert.Equal(TradeStatus.Executed, trade.Status);
+    }
+
+    [Fact]
+    public async Task Execute_trade_persists_placed_oco_list_id()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var broker = new TestBroker { OcoOrderId = "placed-oco-list-id" };
+        var service = CreateTradingService(context, broker);
+        var trade = await service.ExecuteTradeAsync(
+            "BTCUSDT", TradeType.Buy, 0.001m,
+            stopLoss: 49_000m, takeProfit: 51_000m);
+
+        Assert.Equal("placed-oco-list-id", trade.OcoListId);
+        Assert.Equal("placed-oco-list-id",
+            (await context.Trades.SingleAsync()).OcoListId);
+    }
+
+    [Fact]
     public async Task Close_trade_uses_actual_fill_price_and_fee()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -785,8 +847,12 @@ public sealed class PendingTradeTests
         public TradeFill? MarketOrderFill { get; init; }
         public TradeFill? ClosingOrderFill { get; init; }
         public int MarketOrderCalls { get; private set; }
+        public int ClosingOrderCalls { get; private set; }
         public string? LastClientOrderId { get; private set; }
         public decimal? LastClosingQuantity { get; private set; }
+        public string? OcoOrderId { get; init; }
+        public bool OcoCancellationResult { get; init; } = true;
+        public string? LastCancelledOcoId { get; private set; }
         public TradeFill? OrderByClientId { get; init; }
         public string? LastLookupClientOrderId { get; private set; }
         public Exception? OrderLookupException { get; init; }
@@ -816,6 +882,7 @@ public sealed class PendingTradeTests
         public Task<TradeFill> PlaceClosingMarketOrderAsync(
             string symbol, string side, decimal quantity)
         {
+            ClosingOrderCalls++;
             LastClosingQuantity = quantity;
             return Task.FromResult(ClosingOrderFill ??
                 new TradeFill("test-close-order", quantity, 50_000m, 0m, "USDT"));
@@ -828,15 +895,18 @@ public sealed class PendingTradeTests
         public Task<string> PlaceOcoOrderAsync(
             string symbol, string side, decimal quantity,
             decimal stopPrice, decimal limitPrice, string? clientOrderId = null) =>
-            Task.FromResult(clientOrderId ?? "test-oco");
+            Task.FromResult(OcoOrderId ?? clientOrderId ?? "test-oco");
         public Task<(decimal StopPrice, decimal LimitPrice)> NormalizeOcoPricesAsync(
             string symbol, decimal stopPrice, decimal limitPrice) =>
             Task.FromResult((stopPrice, limitPrice));
         public Task SyncOpenTradesAsync(AppDbContext db, ILogger logger) =>
             Task.CompletedTask;
         public Task<bool> CancelOrderAsync(string orderId) => Task.FromResult(true);
-        public Task<bool> CancelOcoAsync(string symbol, string listClientOrderId) =>
-            Task.FromResult(true);
+        public Task<bool> CancelOcoAsync(string symbol, string listClientOrderId)
+        {
+            LastCancelledOcoId = listClientOrderId;
+            return Task.FromResult(OcoCancellationResult);
+        }
         public Task<object> GetOrderStatusAsync(string orderId) =>
             Task.FromResult<object>(new { Id = orderId, Status = "FILLED" });
         public Task<TradeFill?> GetOrderByClientIdAsync(

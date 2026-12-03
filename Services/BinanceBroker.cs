@@ -301,6 +301,7 @@ public class BinanceBroker : IBrokerClient
                     TakeProfit = takeProfit,
                     Status = TradeStatus.Executed,
                     ExecutedAt = ocoOrder.TransactionTime,
+                    OcoListId = ocoOrder.ListClientOrderId,
                     Notes = $"OCO_CLIENT:{ocoOrder.ListClientOrderId} | " +
                         $"Binance OCO {ocoOrder.Id}; entry price estimated at reconciliation"
                 });
@@ -489,16 +490,18 @@ public class BinanceBroker : IBrokerClient
             var openTrades = await db.Trades
                 .Where(trade =>
                     trade.Status == TradeStatus.Executed &&
-                    trade.Notes != null &&
-                    (trade.Notes.Contains("OCO_CLIENT:") ||
-                     trade.Notes.Contains("OCO_REARM_PENDING:")) &&
-                    !trade.Notes.Contains("close="))
+                        (trade.Notes == null ||
+                         !trade.Notes.Contains("close=")) &&
+                        (trade.OcoListId != null ||
+                         (trade.Notes != null &&
+                          trade.Notes.Contains("OCO_REARM_PENDING:"))))
                 .ToListAsync();
 
             foreach (var trade in openTrades)
             {
+                    var tradeNotes = trade.Notes ?? string.Empty;
                 var rearmMatch = System.Text.RegularExpressions.Regex.Match(
-                    trade.Notes!,
+                        tradeNotes,
                     @"OCO_REARM_PENDING:([^| ]+)");
                 if (rearmMatch.Success)
                 {
@@ -511,6 +514,7 @@ public class BinanceBroker : IBrokerClient
                             trade.Notes, "OCO_REARM_PENDING");
                         trade.Notes = SetNoteValue(
                             trade.Notes, "OCO_CLIENT", rearmClientOrderId);
+                        trade.OcoListId = rearmClientOrderId;
                     }
                     else if (existingOco.Error?.Code == -2013)
                     {
@@ -526,14 +530,12 @@ public class BinanceBroker : IBrokerClient
                     continue;
                 }
 
-                var ocoMatch = System.Text.RegularExpressions.Regex.Match(
-                    trade.Notes!,
-                    @"OCO_CLIENT:([^| ]+)");
-                if (!ocoMatch.Success)
+                var ocoClientOrderId = trade.OcoListId;
+                if (string.IsNullOrEmpty(ocoClientOrderId))
                     continue;
 
                 var ocoResult = await client.SpotApi.Trading.GetOcoOrderAsync(
-                    listClientOrderId: ocoMatch.Groups[1].Value);
+                    listClientOrderId: ocoClientOrderId);
                 if (!ocoResult.Success)
                 {
                     logger.LogWarning(
@@ -674,6 +676,7 @@ public class BinanceBroker : IBrokerClient
                     trade.TotalValue = currentCostBasis - allocatedCost;
                     var replacementClientOrderId =
                         $"{BotOcoClientOrderIdPrefix}{Guid.NewGuid():N}";
+                    trade.OcoListId = null;
                     trade.Notes = RemoveNoteValue(
                         trade.Notes, "OCO_CLIENT");
                     trade.Notes = SetNoteValue(
@@ -758,10 +761,17 @@ public class BinanceBroker : IBrokerClient
                     trade.Notes, "OCO_REARM_PENDING");
                 trade.Notes = SetNoteValue(
                     trade.Notes, "OCO_CLIENT", placedClientOrderId);
+                trade.OcoListId = placedClientOrderId;
                 await db.SaveChangesAsync();
             }
             catch (Exception ex)
             {
+                if (ex is OcoPlacementOutcomeUnknownException unknownPlacement)
+                {
+                    trade.OcoListId = unknownPlacement.ClientOrderId;
+                    await db.SaveChangesAsync();
+                }
+
                 logger.LogCritical(
                     ex,
                     "Could not re-place OCO protection for remaining trade #{Id} ({Symbol})",

@@ -334,11 +334,13 @@ namespace TradingBot.Services
                 {
                     var ocoClientOrderId = await _brokerClient.PlaceOcoOrderAsync(
                         symbol, "SELL", quantity, stopLoss.Value, takeProfit.Value);
+                    trade.OcoListId = ocoClientOrderId;
                     trade.Notes = $"{trade.Notes} | OCO_CLIENT:{ocoClientOrderId}";
                     await _context.SaveChangesAsync();
                 }
                 catch (OcoPlacementOutcomeUnknownException ex)
                 {
+                    trade.OcoListId = ex.ClientOrderId;
                     trade.Notes = $"{trade.Notes} | OCO_CLIENT:{ex.ClientOrderId}";
                     await _context.SaveChangesAsync();
 
@@ -442,21 +444,17 @@ namespace TradingBot.Services
             }
 
             var closeSide = trade.Type == TradeType.Buy ? "SELL" : "BUY";
-            var ocoMatch = System.Text.RegularExpressions.Regex.Match(
-                trade.Notes ?? string.Empty,
-                @"OCO_CLIENT:([^| ]+)|OCO:\s*(\d+)");
-            if (ocoMatch.Success)
+            if (!string.IsNullOrEmpty(trade.OcoListId))
             {
-                var ocoId = ocoMatch.Groups[1].Success
-                    ? ocoMatch.Groups[1].Value
-                    : ocoMatch.Groups[2].Value;
                 var cancelled = await _brokerClient.CancelOcoAsync(
-                    trade.Symbol, ocoId);
+                    trade.Symbol, trade.OcoListId);
                 if (!cancelled)
                 {
                     _logger.LogWarning(
-                        "Failed to cancel OCO {Id} for trade #{TradeId}. Proceeding may fail.",
-                        ocoId, trade.Id);
+                        "Failed to cancel OCO {Id} for trade #{TradeId}; aborting close.",
+                        trade.OcoListId, trade.Id);
+                    throw new InvalidOperationException(
+                        "Failed to cancel OCO. Aborting close to prevent double-sell.");
                 }
             }
 

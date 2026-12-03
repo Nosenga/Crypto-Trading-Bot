@@ -585,6 +585,9 @@ namespace Trading_Bot_Website.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("OcoListId")
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("OrderType")
                         .HasColumnType("INTEGER");
 
@@ -623,6 +626,10 @@ namespace Trading_Bot_Website.Migrations
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Strategy", "Symbol")
+                        .IsUnique()
+                        .HasFilter("\"Status\" = 1");
 
                     b.HasIndex("Symbol", "Status");
 
