@@ -43,7 +43,8 @@ namespace TradingBot.Services
 
             // Phase 2c: Only fetch closed candles
             var data = await _context.MarketData
-                .Where(m => m.Symbol == symbol && m.IsClosed == true) // <--- The CRITICAL FIX
+                .Where(m => m.Symbol == symbol &&
+                    m.Timeframe == "15m" && m.IsClosed)
                 .OrderByDescending(m => m.Timestamp)
                 .Take(100)
                 .ToListAsync();

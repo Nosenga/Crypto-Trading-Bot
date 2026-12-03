@@ -159,6 +159,11 @@ namespace Trading_Bot_Website.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Timeframe")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("Timestamp")
                         .HasColumnType("TEXT");
 
@@ -167,7 +172,7 @@ namespace Trading_Bot_Website.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Symbol", "Timestamp")
+                    b.HasIndex("Symbol", "Timeframe", "Timestamp")
                         .IsUnique();
 
                     b.ToTable("MarketData");

@@ -16,7 +16,7 @@ The platform includes controls for portfolio concurrency, exchange-order recover
 
 ### 📊 Real Data & Backtesting (Phases 2-4)
 * **Binance Klines**: Fetches live and historical market data from Binance.
-* **Closed Candle Signals**: Indicators and signals use closed candles to avoid acting on incomplete data.
+* **Closed Candle Signals**: Live indicators and signals use closed 15-minute candles to avoid acting on incomplete data.
 * **Backtester**: Models 0.1% fees, slippage, and intrabar stop-loss/take-profit execution.
 * **News Sentiment Engine**: Fetches crypto news via RSS and scores sentiment from -1.0 to +1.0. News veto enforcement is configurable and defaults to log-only mode.
 

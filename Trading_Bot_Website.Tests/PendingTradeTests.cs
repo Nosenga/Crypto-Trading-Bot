@@ -331,6 +331,7 @@ public sealed class PendingTradeTests
         context.MarketData.Add(new MarketData
         {
             Symbol = "BTCUSDT",
+            Timeframe = "15m",
             Open = 99m,
             High = 101m,
             Low = 98m,

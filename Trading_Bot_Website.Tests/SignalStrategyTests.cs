@@ -141,13 +141,14 @@ public sealed class SignalStrategyTests
             .Select(index => new MarketData
             {
                 Symbol = "BTCUSDT",
+                Timeframe = "15m",
                 Open = 100m,
                 High = 101m,
                 Low = 99m,
                 Close = 100m,
                 Volume = 100m,
-                Timestamp = now.AddMinutes(index),
-                CloseTime = now.AddMinutes(index + 1),
+                Timestamp = now.AddMinutes(index * 15),
+                CloseTime = now.AddMinutes((index + 1) * 15),
                 IsClosed = true,
                 SMA20 = 100m,
                 SMA50 = 100m,

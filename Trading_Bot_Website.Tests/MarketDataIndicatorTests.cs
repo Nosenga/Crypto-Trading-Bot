@@ -91,8 +91,80 @@ public sealed class MarketDataIndicatorTests
         Assert.NotNull(calculated[33].MACDSignal);
     }
 
+    [Fact]
+    public async Task Refresh_15m_candles_keeps_intervals_separate_and_calculates_indicators()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var now = DateTime.UtcNow;
+        var oldMinuteCandle = new MarketData
+        {
+            Symbol = "BTCUSDT",
+            Timeframe = "1m",
+            Open = 100m,
+            High = 101m,
+            Low = 99m,
+            Close = 100m,
+            Volume = 1m,
+            Timestamp = now.AddMinutes(-15),
+            CloseTime = now.AddMinutes(-14),
+            IsClosed = true
+        };
+        context.MarketData.Add(oldMinuteCandle);
+        await context.SaveChangesAsync();
+
+        var priceFeed = new TestPriceFeed
+        {
+            Candles = Enumerable.Range(0, 55)
+                .Select(index =>
+                {
+                    var timestamp = now.AddMinutes((index - 55) * 15);
+                    return new MarketData
+                    {
+                        Symbol = "BTCUSDT",
+                        Timeframe = "15m",
+                        Open = 100m + index,
+                        High = 101m + index,
+                        Low = 99m + index,
+                        Close = 100m + index,
+                        Volume = 1m,
+                        Timestamp = timestamp,
+                        CloseTime = timestamp.AddMinutes(15),
+                        IsClosed = true
+                    };
+                })
+                .ToList()
+        };
+        var service = new MarketDataService(
+            context,
+            NullLogger<MarketDataService>.Instance,
+            priceFeed);
+
+        await service.RefreshRecentCandlesAsync("BTCUSDT", "15m", 100);
+
+        var minuteCandle = await context.MarketData.SingleAsync(
+            candle => candle.Timeframe == "1m");
+        var fifteenMinuteCandles = await context.MarketData
+            .Where(candle => candle.Timeframe == "15m")
+            .OrderBy(candle => candle.Timestamp)
+            .ToListAsync();
+        Assert.Equal(oldMinuteCandle.Timestamp, minuteCandle.Timestamp);
+        Assert.Equal(55, fifteenMinuteCandles.Count);
+        Assert.NotNull(fifteenMinuteCandles[^1].SMA50);
+        Assert.Equal("15m", priceFeed.LastRequestedTimeframe);
+    }
+
     private sealed class TestPriceFeed : IPriceFeed
     {
+        public List<MarketData> Candles { get; init; } = new();
+        public string? LastRequestedTimeframe { get; private set; }
+
         public Task<decimal> GetCurrentPriceAsync(string symbol) =>
             Task.FromResult(0m);
 
@@ -101,8 +173,11 @@ public sealed class MarketDataIndicatorTests
             Task.FromResult(new Dictionary<string, decimal>());
 
         public Task<List<MarketData>> GetHistoricalCandlesAsync(
-            string symbol, DateTime from, DateTime to, string timeframe = "1h") =>
-            Task.FromResult(new List<MarketData>());
+            string symbol, DateTime from, DateTime to, string timeframe = "1h")
+        {
+            LastRequestedTimeframe = timeframe;
+            return Task.FromResult(Candles);
+        }
 
         public Task<Dictionary<string, (decimal StepSize, decimal MinNotional, decimal TickSize)>>
             GetExchangeFiltersAsync(IEnumerable<string> symbols) =>

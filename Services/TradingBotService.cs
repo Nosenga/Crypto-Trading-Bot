@@ -863,6 +863,7 @@ namespace TradingBot.Services
                 var marketData = await _context.MarketData
                     .Where(data =>
                         data.Symbol == trade.Symbol &&
+                        data.Timeframe == "15m" &&
                         data.IsClosed)
                     .OrderByDescending(data => data.Timestamp)
                     .FirstOrDefaultAsync();

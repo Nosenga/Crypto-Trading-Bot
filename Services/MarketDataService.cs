@@ -26,6 +26,7 @@ namespace TradingBot.Services
         {
             return await _context.MarketData
                 .Where(m => m.Symbol == symbol &&
+                            m.Timeframe == "1h" &&
                             m.Timestamp >= from &&
                             m.Timestamp <= to)
                 .OrderBy(m => m.Timestamp)
@@ -35,7 +36,7 @@ namespace TradingBot.Services
         public async Task<MarketData?> GetLatestPriceAsync(string symbol)
         {
             return await _context.MarketData
-                .Where(m => m.Symbol == symbol)
+                .Where(m => m.Symbol == symbol && m.Timeframe == "15m")
                 .OrderByDescending(m => m.Timestamp)
                 .FirstOrDefaultAsync();
         }
@@ -183,7 +184,9 @@ namespace TradingBot.Services
 
             // 3. Fetch existing candles in this time window from DB
             var existing = await _context.MarketData
-                .Where(m => m.Symbol == symbol && m.Timestamp >= from)
+                .Where(m => m.Symbol == symbol &&
+                            m.Timeframe == timeframe.ToLowerInvariant() &&
+                            m.Timestamp >= from)
                 .ToListAsync();
 
             // 4. Upsert into the database
@@ -198,6 +201,7 @@ namespace TradingBot.Services
                     match.Low = candle.Low;
                     match.Close = candle.Close;
                     match.Volume = candle.Volume;
+                    match.Timeframe = candle.Timeframe;
 
                     // Phase 2c: Update the closed status
                     match.CloseTime = candle.CloseTime;
@@ -214,7 +218,9 @@ namespace TradingBot.Services
 
             // 5. Recalculate indicators over a larger window (e.g. 200 candles) to ensure accuracy
             var allRecent = await _context.MarketData
-                .Where(m => m.Symbol == symbol)
+                .Where(m =>
+                    m.Symbol == symbol &&
+                    m.Timeframe == timeframe.ToLowerInvariant())
                 .OrderByDescending(m => m.Timestamp)
                 .Take(200)
                 .ToListAsync();

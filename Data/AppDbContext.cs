@@ -24,7 +24,7 @@ namespace TradingBot.Data
             base.OnModelCreating(modelBuilder);
 
             modelBuilder.Entity<MarketData>()
-                .HasIndex(m => new { m.Symbol, m.Timestamp })
+                .HasIndex(m => new { m.Symbol, m.Timeframe, m.Timestamp })
                 .IsUnique();
 
             modelBuilder.Entity<Trade>()

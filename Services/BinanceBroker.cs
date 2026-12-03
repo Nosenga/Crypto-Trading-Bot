@@ -1095,6 +1095,7 @@ public class BinanceBroker : IBrokerClient
             return result.Data.Select(k => new MarketData
             {
                 Symbol = symbol,
+                Timeframe = timeframe.ToLowerInvariant(),
                 Open = k.OpenPrice,
                 High = k.HighPrice,
                 Low = k.LowPrice,

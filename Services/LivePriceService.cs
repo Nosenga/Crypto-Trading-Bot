@@ -128,8 +128,8 @@ namespace TradingBot.Services
                     var signalService = symbolScope.ServiceProvider
                         .GetRequiredService<ISignalService>();
 
-                    // Fetch real 1m candles from Binance and update DB
-                    await marketService.RefreshRecentCandlesAsync(symbol, "1m", 100);
+                    // Fetch real 15m candles from Binance and update DB
+                    await marketService.RefreshRecentCandlesAsync(symbol, "15m", 100);
                     
                     // Generate signals based on the updated real candles
                     await signalService.GenerateSignalsAsync(symbol);
