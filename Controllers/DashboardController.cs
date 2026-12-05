@@ -16,25 +16,42 @@ namespace TradingBot.Controllers
         private readonly IMarketDataService _marketService;
         private readonly AppDbContext _context;
         private readonly IConfiguration _configuration;
+        private readonly ILogger<DashboardController> _logger;
 
         public DashboardController(
             ITradingBotService tradingService,
             ISignalService signalService,
             IMarketDataService marketService,
             AppDbContext context,
-            IConfiguration configuration)
+            IConfiguration configuration,
+            ILogger<DashboardController> logger)
         {
             _tradingService = tradingService;
             _signalService = signalService;
             _marketService = marketService;
             _context = context;
             _configuration = configuration;
+            _logger = logger;
         }
 
         public async Task<IActionResult> Index()
         {
             var stats = await _tradingService.GetDashboardStatsAsync();
             var signals = await _signalService.GetActiveSignalsAsync();
+
+            string currentRegime;
+            try
+            {
+                currentRegime =
+                    await _signalService.GetMarketRegimeAsync("BTCUSDT");
+            }
+            catch (InvalidOperationException exception)
+            {
+                currentRegime = "Unavailable";
+                _logger.LogInformation(
+                    exception,
+                    "BTCUSDT market regime is not available yet.");
+            }
 
             var symbols = (_configuration
                 .GetSection("TradingBot:AllowedSymbols")
@@ -56,6 +73,8 @@ namespace TradingBot.Controllers
                 WinRate = (double)stats["WinRate"],
                 TotalTrades = (int)stats["TotalTrades"],
                 ActiveStrategies = (int)stats["ActiveStrategies"],
+                CurrentRegime = currentRegime,
+                StrategyAdvice = GetStrategyAdvice(currentRegime),
                 RecentTrades = (List<Models.Trade>)stats["RecentTrades"],
                 OpenTrades = (List<Models.Trade>)stats["OpenTradeList"],
                 ActiveSignals = signals,
@@ -68,5 +87,22 @@ namespace TradingBot.Controllers
 
             return View(viewModel);
         }
+
+        private static string GetStrategyAdvice(string regime) =>
+            regime switch
+            {
+                "Trending" =>
+                    "Market is trending strongly. MA Crossover is active. " +
+                    "Avoid mean-reversion strategies until volatility decreases.",
+                "Ranging" =>
+                    "Market is ranging. RSI and Bollinger strategies are " +
+                    "active; trend-following strategies are paused.",
+                "Choppy" =>
+                    "Market conditions are choppy. Exercise caution while " +
+                    "the market regime remains unclear.",
+                _ =>
+                    "Market regime is unavailable until a closed 15-minute " +
+                    "candle has enough data for ADX."
+            };
     }
 }

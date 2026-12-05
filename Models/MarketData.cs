@@ -44,6 +44,9 @@ namespace TradingBot.Models
         public decimal? ATR { get; set; }
 
         [Column(TypeName = "decimal(18,8)")]
+        public decimal? ADX { get; set; }
+
+        [Column(TypeName = "decimal(18,8)")]
         public decimal? SMA20 { get; set; }
 
         [Column(TypeName = "decimal(18,8)")]

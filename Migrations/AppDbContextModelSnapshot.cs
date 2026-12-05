@@ -106,6 +106,9 @@ namespace Trading_Bot_Website.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<decimal?>("ADX")
+                        .HasColumnType("decimal(18,8)");
+
                     b.Property<decimal?>("ATR")
                         .HasColumnType("decimal(18,8)");
 

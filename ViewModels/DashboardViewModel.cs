@@ -17,6 +17,8 @@ namespace TradingBot.ViewModels
         public double WinRate { get; set; }
         public int TotalTrades { get; set; }
         public int ActiveStrategies { get; set; }
+        public string CurrentRegime { get; set; } = "Unavailable";
+        public string StrategyAdvice { get; set; } = string.Empty;
         public List<Trade> RecentTrades { get; set; } = new();
         public List<Trade> OpenTrades { get; set; } = new();
         public List<Signal> ActiveSignals { get; set; } = new();

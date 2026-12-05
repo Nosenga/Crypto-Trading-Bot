@@ -97,6 +97,7 @@ builder.Services.AddHttpClient();
 builder.Services.AddScoped<INewsService, NewsService>(); // Register concrete class for the background worker
 builder.Services.AddScoped<NewsService>();
 builder.Services.AddHostedService<NewsWorker>();
+builder.Services.AddHostedService<RegimeManagerWorker>();
 
 // --- Safety Service (in-memory kill switch) ---
 builder.Services.AddSingleton<ISafetyService, SafetyService>();

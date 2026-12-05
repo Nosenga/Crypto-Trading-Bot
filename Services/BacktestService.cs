@@ -42,8 +42,9 @@ namespace TradingBot.Services
             {
                 data = await _priceFeed.GetHistoricalCandlesAsync(
                     strategy.Symbol, startDate, endDate, "1h");
-                data = await _marketDataService.CalculateIndicatorsAsync(data);
             }
+
+            data = await _marketDataService.CalculateIndicatorsAsync(data);
 
             var result = new BacktestResult
             {

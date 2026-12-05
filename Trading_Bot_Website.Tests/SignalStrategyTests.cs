@@ -12,6 +12,33 @@ namespace Trading_Bot_Website.Tests;
 public sealed class SignalStrategyTests
 {
     [Fact]
+    public async Task RSI_oversold_does_not_generate_buy_below_sma50()
+    {
+        var signals = await GenerateSignalsAsync(latest =>
+        {
+            latest.Close = 90m;
+            latest.SMA50 = 100m;
+            latest.RSI = 20m;
+        });
+
+        Assert.DoesNotContain(signals, signal => signal.Source == "RSI");
+    }
+
+    [Fact]
+    public async Task Bollinger_lower_band_does_not_generate_buy_below_sma50()
+    {
+        var signals = await GenerateSignalsAsync(latest =>
+        {
+            latest.Close = 90m;
+            latest.SMA50 = 100m;
+            latest.BollingerLower = 90m;
+        });
+
+        Assert.DoesNotContain(
+            signals, signal => signal.Source == "Bollinger Bands");
+    }
+
+    [Fact]
     public async Task Bollinger_reversion_generates_strong_buy_at_lower_band()
     {
         var signals = await GenerateSignalsAsync(latest =>

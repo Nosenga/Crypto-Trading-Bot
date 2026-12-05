@@ -136,3 +136,21 @@ nav.top form { margin: 0; }
 @media(max-width:900px) {
   nav.top { gap: 12px; padding: 12px 16px; flex-wrap: wrap; }
 }
+
+.dashboard-grid {
+  grid-template-areas:
+    "kpi kpi"
+    "chart chart"
+    "pos pos"
+    "strat intel"
+    "sig news";
+}
+.dashboard-grid > .kpis { grid-area: kpi; }
+.dashboard-grid > .p-intel { grid-area: intel; }
+.regime-label {
+  border: 1px solid var(--bd);
+  color: var(--acc);
+  font: 600 11px var(--mono);
+  padding: 3px 8px;
+}
+.regime-advice { color: var(--mu); font-size: 13px; line-height: 1.6; }

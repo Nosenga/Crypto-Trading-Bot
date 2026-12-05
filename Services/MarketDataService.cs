@@ -67,6 +67,7 @@ namespace TradingBot.Services
 
                 trueRanges[i] = trueRange;
                 candle.ATR = null;
+                candle.ADX = null;
             }
 
             const int atrPeriod = 14;
@@ -78,6 +79,8 @@ namespace TradingBot.Services
                         .Average(),
                     8);
             }
+
+            CalculateADX(data, trueRanges, atrPeriod);
 
             if (data.Count < 50) return data;
 
@@ -153,6 +156,76 @@ namespace TradingBot.Services
             }
 
             return await Task.FromResult(data);
+        }
+
+        private static void CalculateADX(
+            List<MarketData> data,
+            decimal[] trueRanges,
+            int period)
+        {
+            var positiveDirectionalMovement = new decimal[data.Count];
+            var negativeDirectionalMovement = new decimal[data.Count];
+
+            for (var i = 1; i < data.Count; i++)
+            {
+                var upwardMove = data[i].High - data[i - 1].High;
+                var downwardMove = data[i - 1].Low - data[i].Low;
+
+                if (upwardMove > downwardMove && upwardMove > 0)
+                    positiveDirectionalMovement[i] = upwardMove;
+                else if (downwardMove > upwardMove && downwardMove > 0)
+                    negativeDirectionalMovement[i] = downwardMove;
+            }
+
+            var firstAdxIndex = period * 2 - 1;
+            if (data.Count <= firstAdxIndex)
+                return;
+
+            var smoothedTrueRange = trueRanges.Skip(1).Take(period).Sum();
+            var smoothedPositiveMovement =
+                positiveDirectionalMovement.Skip(1).Take(period).Sum();
+            var smoothedNegativeMovement =
+                negativeDirectionalMovement.Skip(1).Take(period).Sum();
+            var initialDxTotal = 0m;
+            decimal? previousAdx = null;
+
+            for (var i = period; i < data.Count; i++)
+            {
+                if (i > period)
+                {
+                    smoothedTrueRange +=
+                        trueRanges[i] - smoothedTrueRange / period;
+                    smoothedPositiveMovement +=
+                        positiveDirectionalMovement[i] -
+                        smoothedPositiveMovement / period;
+                    smoothedNegativeMovement +=
+                        negativeDirectionalMovement[i] -
+                        smoothedNegativeMovement / period;
+                }
+
+                var positiveIndex = smoothedTrueRange == 0
+                    ? 0
+                    : 100m * smoothedPositiveMovement / smoothedTrueRange;
+                var negativeIndex = smoothedTrueRange == 0
+                    ? 0
+                    : 100m * smoothedNegativeMovement / smoothedTrueRange;
+                var indexSum = positiveIndex + negativeIndex;
+                var dx = indexSum == 0
+                    ? 0
+                    : 100m * Math.Abs(positiveIndex - negativeIndex) /
+                      indexSum;
+
+                if (i < firstAdxIndex)
+                {
+                    initialDxTotal += dx;
+                    continue;
+                }
+
+                previousAdx = previousAdx.HasValue
+                    ? (previousAdx.Value * (period - 1) + dx) / period
+                    : (initialDxTotal + dx) / period;
+                data[i].ADX = Math.Round(previousAdx.Value, 8);
+            }
         }
 
         public async Task RefreshRecentCandlesAsync(

@@ -52,6 +52,46 @@ public sealed class MarketDataIndicatorTests
     }
 
     [Fact]
+    public async Task Calculate_indicators_computes_14_period_adx_after_28_candles()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var now = DateTime.UtcNow;
+        var data = Enumerable.Range(0, 28)
+            .Select(index =>
+            {
+                var close = 100m + index;
+                return new MarketData
+                {
+                    Symbol = "BTCUSDT",
+                    Open = close,
+                    High = close + 1m,
+                    Low = close - 1m,
+                    Close = close,
+                    Volume = 1m,
+                    Timestamp = now.AddMinutes(index),
+                    CloseTime = now.AddMinutes(index + 1)
+                };
+            })
+            .ToList();
+        var service = new MarketDataService(
+            context,
+            NullLogger<MarketDataService>.Instance,
+            new TestPriceFeed());
+
+        var calculated = await service.CalculateIndicatorsAsync(data);
+
+        Assert.Null(calculated[26].ADX);
+        Assert.Equal(100m, calculated[27].ADX);
+    }
+
+    [Fact]
     public async Task Calculate_indicators_populates_macd_signal_line_after_nine_values()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -89,6 +129,7 @@ public sealed class MarketDataIndicatorTests
 
         Assert.Null(calculated[32].MACDSignal);
         Assert.NotNull(calculated[33].MACDSignal);
+        Assert.Equal(124.5m, calculated[^1].SMA50);
     }
 
     [Fact]

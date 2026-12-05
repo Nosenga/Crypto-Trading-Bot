@@ -5,7 +5,7 @@
     ViewData["Title"] = "Dashboard";
 }
 
-<div class="grid">
+<div class="grid dashboard-grid">
     <!-- KPI Row -->
     <div class="kpis">
         <div class="k">
@@ -107,6 +107,17 @@
             {
                 <p class="mu text-center py-3">No active signals</p>
             }
+        </div>
+    </div>
+
+    <!-- Market Intelligence -->
+    <div class="p p-intel">
+        <header>
+            <h3>Market Intelligence</h3>
+            <span class="regime-label">@Model.CurrentRegime</span>
+        </header>
+        <div class="bd">
+            <p class="regime-advice">@Model.StrategyAdvice</p>
         </div>
     </div>
 

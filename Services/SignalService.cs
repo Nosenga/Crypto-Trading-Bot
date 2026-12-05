@@ -193,6 +193,12 @@ namespace TradingBot.Services
 
             if (currentRSI < oversoldLevel)
             {
+                if (latest.SMA50 is decimal sma50 &&
+                    latest.Close < sma50)
+                {
+                    return null;
+                }
+
                 // Confidence formula: 75 + (30 - currentRSI)
                 double confidence = Math.Min(100, 75 + (oversoldLevel - currentRSI));
 
@@ -277,6 +283,12 @@ namespace TradingBot.Services
 
             if (latest.Close <= latest.BollingerLower.Value)
             {
+                if (latest.SMA50 is decimal sma50 &&
+                    latest.Close < sma50)
+                {
+                    return null;
+                }
+
                 return new Signal
                 {
                     Symbol = latest.Symbol,
@@ -449,6 +461,36 @@ namespace TradingBot.Services
                     (s.ExpiresAt == null || s.ExpiresAt > DateTime.UtcNow))
                 .OrderByDescending(s => s.Confidence)
                 .ToListAsync();
+        }
+
+        public async Task<string> GetMarketRegimeAsync(string symbol)
+        {
+            if (string.IsNullOrWhiteSpace(symbol))
+            {
+                throw new ArgumentException(
+                    "A symbol is required to determine the market regime.",
+                    nameof(symbol));
+            }
+
+            var latest = await _context.MarketData
+                .Where(m => m.Symbol == symbol.Trim().ToUpperInvariant() &&
+                    m.Timeframe == "15m" && m.IsClosed)
+                .OrderByDescending(m => m.Timestamp)
+                .FirstOrDefaultAsync();
+
+            if (latest?.ADX is not decimal adx)
+            {
+                throw new InvalidOperationException(
+                    $"No closed 15-minute candle with a calculated ADX was found for {symbol}.");
+            }
+
+            if (adx >= 25m)
+                return "Trending";
+
+            if (adx < 20m)
+                return "Ranging";
+
+            return "Choppy";
         }
 
         private string[] GetAllowedSymbols()
