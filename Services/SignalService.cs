@@ -423,26 +423,12 @@ namespace TradingBot.Services
                 .ToList();
             var averageVolume = previousCandles.Average(candle => candle.Volume);
             var previousHigh = previousCandles.Max(candle => candle.High);
+            var isAboveSma20 = latest.SMA20 is decimal sma20 &&
+                latest.Close > sma20;
+            var brokePreviousHigh = latest.Close > previousHigh;
             if (latest.Volume <= averageVolume * 1.5m ||
-                latest.Close <= previousHigh)
-            {
-                if (latest.SMA20 is decimal sma20 &&
-                    latest.Close < sma20)
-                {
-                    return new Signal
-                    {
-                        Symbol = latest.Symbol,
-                        Type = SignalType.Sell,
-                        Price = latest.Close,
-                        Confidence = 70,
-                        Source = "Volume Breakout",
-                        Reason = "Price fell below the 20-period SMA",
-                        CandleTimestamp = latest.Timestamp
-                    };
-                }
-
+                (!isAboveSma20 && !brokePreviousHigh))
                 return null;
-            }
 
             return new Signal
             {
@@ -451,7 +437,9 @@ namespace TradingBot.Services
                 Price = latest.Close,
                 Confidence = 80,
                 Source = "Volume Breakout",
-                Reason = "Price broke the prior 20-candle high on elevated volume",
+                Reason = brokePreviousHigh
+                    ? "Price broke the prior 20-candle high on elevated volume"
+                    : "Price closed above the 20-period SMA on elevated volume",
                 CandleTimestamp = latest.Timestamp
             };
         }

@@ -131,43 +131,60 @@ public sealed class SignalStrategyTests
     }
 
     [Fact]
-    public async Task Volume_breakout_requires_elevated_volume_and_prior_high_break()
+    public async Task Volume_breakout_requires_elevated_volume_and_price_confirmation()
     {
-        var signals = await GenerateSignalsAsync(latest =>
+        var aboveSma = await GenerateSignalsAsync(latest =>
+        {
+            latest.Volume = 151m;
+            latest.Close = 101m;
+            latest.High = 102m;
+        });
+
+        Assert.Contains(aboveSma, signal =>
+            signal.Source == "Volume Breakout" &&
+            signal.Type == SignalType.StrongBuy);
+
+        var brokeHigh = await GenerateSignalsAsync(latest =>
         {
             latest.Volume = 151m;
             latest.Close = 102m;
             latest.High = 103m;
+            latest.SMA20 = 103m;
         });
 
-        Assert.Contains(signals, signal =>
+        Assert.Contains(brokeHigh, signal =>
             signal.Source == "Volume Breakout" &&
             signal.Type == SignalType.StrongBuy);
 
-        var noBreakout = await GenerateSignalsAsync(latest =>
+        var noPriceConfirmation = await GenerateSignalsAsync(latest =>
         {
             latest.Volume = 200m;
-            latest.Close = 101m;
-            latest.High = 103m;
+            latest.Close = 100m;
         });
 
-        Assert.DoesNotContain(noBreakout, signal =>
+        Assert.DoesNotContain(noPriceConfirmation, signal =>
             signal.Source == "Volume Breakout");
-    }
 
-    [Fact]
-    public async Task Volume_breakout_generates_sell_below_sma20()
-    {
-        var signals = await GenerateSignalsAsync(latest =>
+        var insufficientVolume = await GenerateSignalsAsync(latest =>
+        {
+            latest.Volume = 150m;
+            latest.Close = 102m;
+            latest.High = 103m;
+            latest.SMA20 = 103m;
+        });
+
+        Assert.DoesNotContain(insufficientVolume, signal =>
+            signal.Source == "Volume Breakout");
+
+        var belowSmaWithoutBreakout = await GenerateSignalsAsync(latest =>
         {
             latest.Close = 99m;
             latest.Volume = 100m;
             latest.SMA20 = 100m;
         });
 
-        Assert.Contains(signals, signal =>
-            signal.Source == "Volume Breakout" &&
-            signal.Type == SignalType.Sell);
+        Assert.DoesNotContain(belowSmaWithoutBreakout, signal =>
+            signal.Source == "Volume Breakout");
     }
 
     private static async Task<List<Signal>> GenerateSignalsAsync(
