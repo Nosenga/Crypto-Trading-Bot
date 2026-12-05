@@ -40,6 +40,12 @@ namespace TradingBot.Services
 
             if (data.Count < 50)
             {
+                if ((endDate - startDate).TotalHours > 1000)
+                {
+                    throw new InvalidOperationException(
+                        "Date range too large. Please select a range under 40 days.");
+                }
+
                 data = await _priceFeed.GetHistoricalCandlesAsync(
                     strategy.Symbol, startDate, endDate, "1h");
             }
@@ -282,7 +288,13 @@ namespace TradingBot.Services
                 case StrategyType.RSI:
                     if (current.RSI.HasValue)
                     {
-                        if (current.RSI < 30) return "BUY";
+                        if (current.RSI < 30)
+                        {
+                            if (current.SMA50 is decimal sma50 &&
+                                current.Close < sma50)
+                                return "HOLD";
+                            return "BUY";
+                        }
                         if (current.RSI > 70) return "SELL";
                     }
                     break;
@@ -303,7 +315,12 @@ namespace TradingBot.Services
                 case StrategyType.BollingerBands:
                     if (current.BollingerLower.HasValue &&
                         current.Close <= current.BollingerLower.Value)
+                    {
+                        if (current.SMA50 is decimal sma50 &&
+                            current.Close < sma50)
+                            return "HOLD";
                         return "BUY";
+                    }
                     if (current.BollingerUpper.HasValue &&
                         current.Close >= current.BollingerUpper.Value)
                         return "SELL";
@@ -312,7 +329,12 @@ namespace TradingBot.Services
                 case StrategyType.BollingerReversion:
                     if (current.BollingerLower.HasValue &&
                         current.Close <= current.BollingerLower.Value)
+                    {
+                        if (current.SMA50 is decimal sma50 &&
+                            current.Close < sma50)
+                            return "HOLD";
                         return "BUY";
+                    }
                     if (current.SMA20.HasValue &&
                         current.Close >= current.SMA20.Value)
                         return "SELL";

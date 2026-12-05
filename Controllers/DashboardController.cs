@@ -101,7 +101,7 @@ namespace TradingBot.Controllers
                     "Market conditions are choppy. Exercise caution while " +
                     "the market regime remains unclear.",
                 _ =>
-                    "Market regime is unavailable until a closed 15-minute " +
+                    "Market regime is unavailable until a closed 1-hour " +
                     "candle has enough data for ADX."
             };
     }

@@ -861,7 +861,7 @@ namespace TradingBot.Services
                 var marketData = await _context.MarketData
                     .Where(data =>
                         data.Symbol == trade.Symbol &&
-                        data.Timeframe == "15m" &&
+                        data.Timeframe == "1h" &&
                         data.IsClosed)
                     .OrderByDescending(data => data.Timestamp)
                     .FirstOrDefaultAsync();
@@ -938,7 +938,9 @@ namespace TradingBot.Services
 
                 // Only act on the freshest pending signal per symbol for this strategy.
                 var latestPerSymbol = pendingSignals
-                    .Where(s => s.Source == source)
+                    .Where(s =>
+                        s.Source == source &&
+                        s.Symbol == strategy.Symbol)
                     .GroupBy(s => s.Symbol)
                     .Select(g => g.OrderByDescending(s => s.GeneratedAt).First());
 

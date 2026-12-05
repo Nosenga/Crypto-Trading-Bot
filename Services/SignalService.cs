@@ -44,7 +44,7 @@ namespace TradingBot.Services
             // Phase 2c: Only fetch closed candles
             var data = await _context.MarketData
                 .Where(m => m.Symbol == symbol &&
-                    m.Timeframe == "15m" && m.IsClosed)
+                    m.Timeframe == "1h" && m.IsClosed)
                 .OrderByDescending(m => m.Timestamp)
                 .Take(100)
                 .ToListAsync();
@@ -85,6 +85,10 @@ namespace TradingBot.Services
                 AnalyzeVolumeBreakoutSignal(data, latest);
             if (volumeBreakoutSignal != null)
                 signals.Add(volumeBreakoutSignal);
+
+            var expiresAt = DateTime.UtcNow.AddMinutes(60);
+            foreach (var signal in signals)
+                signal.ExpiresAt = expiresAt;
 
             // Save signals
             if (signals.Any())
@@ -474,14 +478,14 @@ namespace TradingBot.Services
 
             var latest = await _context.MarketData
                 .Where(m => m.Symbol == symbol.Trim().ToUpperInvariant() &&
-                    m.Timeframe == "15m" && m.IsClosed)
+                    m.Timeframe == "1h" && m.IsClosed)
                 .OrderByDescending(m => m.Timestamp)
                 .FirstOrDefaultAsync();
 
             if (latest?.ADX is not decimal adx)
             {
                 throw new InvalidOperationException(
-                    $"No closed 15-minute candle with a calculated ADX was found for {symbol}.");
+                    $"No closed 1-hour candle with a calculated ADX was found for {symbol}.");
             }
 
             if (adx >= 25m)

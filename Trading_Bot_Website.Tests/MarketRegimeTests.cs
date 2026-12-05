@@ -33,8 +33,8 @@ public sealed class MarketRegimeTests
             new MarketData
             {
                 Symbol = "BTCUSDT",
-                Timeframe = "15m",
-                Timestamp = now.AddMinutes(-15),
+                Timeframe = "1h",
+                Timestamp = now.AddHours(-1),
                 CloseTime = now,
                 IsClosed = true,
                 ADX = (decimal)adx
@@ -42,9 +42,9 @@ public sealed class MarketRegimeTests
             new MarketData
             {
                 Symbol = "BTCUSDT",
-                Timeframe = "15m",
+                Timeframe = "1h",
                 Timestamp = now,
-                CloseTime = now.AddMinutes(15),
+                CloseTime = now.AddHours(1),
                 IsClosed = false,
                 ADX = 80m
             });

@@ -14,6 +14,36 @@ namespace Trading_Bot_Website.Tests;
 public sealed class PendingTradeTests
 {
     [Fact]
+    public async Task Auto_trading_does_not_match_signals_for_other_symbols()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var signal = new Signal
+        {
+            Symbol = "ETHUSDT",
+            Type = SignalType.Buy,
+            Price = 50_000m,
+            Source = "RSI",
+            CandleTimestamp = DateTime.UtcNow
+        };
+        context.Signals.Add(signal);
+        await context.SaveChangesAsync();
+
+        var service = CreateTradingService(context, new TestBroker());
+        var actions = await service.RunAutoTradingCycleAsync();
+
+        Assert.Equal(0, actions);
+        Assert.Empty(await context.Trades.ToListAsync());
+        Assert.False(signal.IsExecuted);
+    }
+
+    [Fact]
     public async Task Unknown_market_order_outcome_keeps_trade_pending_without_deducting_balance()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -331,14 +361,14 @@ public sealed class PendingTradeTests
         context.MarketData.Add(new MarketData
         {
             Symbol = "BTCUSDT",
-            Timeframe = "15m",
+            Timeframe = "1h",
             Open = 99m,
             High = 101m,
             Low = 98m,
             Close = 100m,
             Volume = 1m,
             Timestamp = DateTime.UtcNow,
-            CloseTime = DateTime.UtcNow.AddMinutes(1),
+            CloseTime = DateTime.UtcNow.AddHours(1),
             IsClosed = true,
             ATR = 2m
         });

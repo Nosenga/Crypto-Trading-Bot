@@ -25,6 +25,24 @@ public sealed class SignalStrategyTests
     }
 
     [Fact]
+    public async Task Generated_signals_expire_one_hour_after_generation()
+    {
+        var beforeGeneration = DateTime.UtcNow;
+        var signals = await GenerateSignalsAsync(latest => latest.RSI = 20m);
+        var afterGeneration = DateTime.UtcNow;
+
+        Assert.NotEmpty(signals);
+        Assert.All(signals, signal =>
+        {
+            Assert.NotNull(signal.ExpiresAt);
+            Assert.InRange(
+                signal.ExpiresAt.Value,
+                beforeGeneration.AddMinutes(60),
+                afterGeneration.AddMinutes(60));
+        });
+    }
+
+    [Fact]
     public async Task Bollinger_lower_band_does_not_generate_buy_below_sma50()
     {
         var signals = await GenerateSignalsAsync(latest =>
@@ -168,14 +186,14 @@ public sealed class SignalStrategyTests
             .Select(index => new MarketData
             {
                 Symbol = "BTCUSDT",
-                Timeframe = "15m",
+                Timeframe = "1h",
                 Open = 100m,
                 High = 101m,
                 Low = 99m,
                 Close = 100m,
                 Volume = 100m,
-                Timestamp = now.AddMinutes(index * 15),
-                CloseTime = now.AddMinutes((index + 1) * 15),
+                Timestamp = now.AddHours(index),
+                CloseTime = now.AddHours(index + 1),
                 IsClosed = true,
                 SMA20 = 100m,
                 SMA50 = 100m,
