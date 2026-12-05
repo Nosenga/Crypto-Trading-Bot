@@ -22,6 +22,7 @@ namespace TradingBot.ViewModels
         public List<Trade> RecentTrades { get; set; } = new();
         public List<Trade> OpenTrades { get; set; } = new();
         public List<Signal> ActiveSignals { get; set; } = new();
+        public List<EquitySnapshot> EquityHistory { get; set; } = new();
         public Dictionary<string, decimal> LivePrices { get; set; } = new();
         public List<NewsSentiment> News { get; set; } = new List<NewsSentiment>();
     }

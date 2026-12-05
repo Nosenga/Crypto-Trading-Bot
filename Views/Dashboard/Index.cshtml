@@ -46,7 +46,12 @@
         </header>
         <div class="bd">
             <div class="chart">
-                <canvas id="equityChart"></canvas>
+                <svg id="equityChart" viewBox="0 0 1000 300"
+                     preserveAspectRatio="none" role="img"
+                     aria-label="Portfolio equity history">
+                    <polygon id="equityArea" class="area" points=""></polygon>
+                    <polyline id="equityLine" class="line" points=""></polyline>
+                </svg>
             </div>
         </div>
     </div>
@@ -194,5 +199,8 @@
 </div>
 
 @section Scripts {
+    <script>
+        window.equityHistory = @Html.Raw(Json.Serialize(Model.EquityHistory));
+    </script>
     <script src="~/js/dashboard.js"></script>
 }

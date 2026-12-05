@@ -49,6 +49,7 @@ namespace TradingBot.Services
             }
 
             var tick = 0;
+            var lastEquitySnapshotAt = DateTime.MinValue;
 
             while (!stoppingToken.IsCancellationRequested)
             {
@@ -87,7 +88,21 @@ namespace TradingBot.Services
                     }
 
                     // Update portfolio
-                    await tradingService.UpdatePortfolioAsync();
+                    var portfolio = await tradingService.UpdatePortfolioAsync();
+                    var snapshotTime = DateTime.UtcNow;
+                    if (snapshotTime - lastEquitySnapshotAt >=
+                        TimeSpan.FromHours(1))
+                    {
+                        var db = scope.ServiceProvider
+                            .GetRequiredService<AppDbContext>();
+                        db.EquitySnapshots.Add(new Models.EquitySnapshot
+                        {
+                            Timestamp = snapshotTime,
+                            TotalEquity = portfolio.TotalEquity
+                        });
+                        await db.SaveChangesAsync(stoppingToken);
+                        lastEquitySnapshotAt = snapshotTime;
+                    }
                 }
                 catch (OperationCanceledException)
                 {

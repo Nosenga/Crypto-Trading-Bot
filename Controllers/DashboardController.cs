@@ -60,6 +60,29 @@ namespace TradingBot.Controllers
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
             var prices = await _marketService.GetPriceUpdatesAsync(symbols);
+            var equityHistory = await _context.EquitySnapshots
+                .Where(snapshot =>
+                    snapshot.Timestamp >= DateTime.UtcNow.AddDays(-30))
+                .OrderBy(snapshot => snapshot.Timestamp)
+                .ToListAsync();
+            if (equityHistory.Count < 2)
+            {
+                var now = DateTime.UtcNow;
+                var initialBalance = (decimal)stats["InitialBalance"];
+                equityHistory = new List<Models.EquitySnapshot>
+                {
+                    new()
+                    {
+                        Timestamp = now.AddHours(-1),
+                        TotalEquity = initialBalance
+                    },
+                    new()
+                    {
+                        Timestamp = now,
+                        TotalEquity = initialBalance
+                    }
+                };
+            }
 
             var viewModel = new DashboardViewModel
             {
@@ -78,6 +101,7 @@ namespace TradingBot.Controllers
                 RecentTrades = (List<Models.Trade>)stats["RecentTrades"],
                 OpenTrades = (List<Models.Trade>)stats["OpenTradeList"],
                 ActiveSignals = signals,
+                EquityHistory = equityHistory,
                 LivePrices = prices,
                 News = await _context.NewsSentiments
                     .OrderByDescending(n => n.PublishedAt)

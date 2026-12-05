@@ -1,122 +1,77 @@
-// wwwroot/js/dashboard.js
 document.addEventListener('DOMContentLoaded', function () {
-    // Portfolio chart
-    initEquityChart();
+    updateChart('ALL');
 });
 
-let equityChart;
-
-function initEquityChart() {
-    const ctx = document.getElementById('equityChart');
-    if (!ctx) return;
-
-    // Generate sample data
-    const labels = [];
-    const data = [];
-    let value = 100000;
-
-    for (let i = 0; i < 30; i++) {
-        const date = new Date();
-        date.setDate(date.getDate() - 30 + i);
-        labels.push(date.toLocaleDateString('en-US', {
-            month: 'short', day: 'numeric'
-        }));
-        value += (Math.random() - 0.45) * 2000;
-        data.push(Math.round(value));
-    }
-
-    equityChart = new Chart(ctx, {
-        type: 'line',
-        data: {
-            labels: labels,
-            datasets: [{
-                label: 'Portfolio Value',
-                data: data,
-                borderColor: '#5ce1ff',
-                backgroundColor: createGradient(ctx),
-                fill: true,
-                tension: 0.4,
-                pointRadius: 0,
-                pointHoverRadius: 6,
-                pointHoverBackgroundColor: '#5ce1ff',
-                borderWidth: 2.5
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            interaction: {
-                intersect: false,
-                mode: 'index'
-            },
-            plugins: {
-                legend: { display: false },
-                tooltip: {
-                    backgroundColor: 'rgba(20,46,68,0.85)',
-                    titleColor: '#f6ede4',
-                    bodyColor: '#f6ede4',
-                    borderColor: 'rgba(255,255,255,0.18)',
-                    borderWidth: 1,
-                    callbacks: {
-                        label: function (context) {
-                            return '$' + context.parsed.y.toLocaleString();
-                        }
-                    }
-                }
-            },
-            scales: {
-                x: {
-                    grid: { color: 'rgba(255,255,255,0.08)' },
-                    ticks: { color: '#8fb2c7', maxTicksLimit: 8 }
-                },
-                y: {
-                    grid: { color: 'rgba(255,255,255,0.08)' },
-                    ticks: {
-                        color: '#8fb2c7',
-                        callback: function (v) {
-                            return '$' + (v / 1000).toFixed(0) + 'k';
-                        }
-                    }
-                }
-            }
-        }
-    });
-}
-
-function createGradient(ctx) {
-    const canvas = ctx.getContext ? ctx : ctx.canvas;
-    const context = canvas.getContext ? canvas.getContext('2d') : ctx;
-    try {
-        const gradient = context.createLinearGradient(0, 0, 0, 300);
-        gradient.addColorStop(0, 'rgba(92, 225, 255, 0.32)');
-        gradient.addColorStop(1, 'rgba(92, 225, 255, 0.0)');
-        return gradient;
-    } catch {
-        return 'rgba(92, 225, 255, 0.12)';
-    }
-}
-
 function updateChart(range) {
-    // Update chart based on time range
-    if (equityChart) {
-        // Simulate different data ranges
-        const points = range === '1W' ? 7 : range === '1M' ? 30 : 90;
-        const labels = [];
-        const data = [];
-        let value = 100000;
+    const line = document.getElementById('equityLine');
+    const area = document.getElementById('equityArea');
+    if (!line || !area) return;
 
-        for (let i = 0; i < points; i++) {
-            const date = new Date();
-            date.setDate(date.getDate() - points + i);
-            labels.push(date.toLocaleDateString('en-US', {
-                month: 'short', day: 'numeric'
-            }));
-            value += (Math.random() - 0.45) * 1500;
-            data.push(Math.round(value));
-        }
+    const snapshots = (window.equityHistory || [])
+        .map(snapshot => ({
+            timestamp: new Date(snapshot.timestamp ?? snapshot.Timestamp),
+            equity: Number(snapshot.totalEquity ?? snapshot.TotalEquity)
+        }))
+        .filter(snapshot =>
+            Number.isFinite(snapshot.timestamp.getTime()) &&
+            Number.isFinite(snapshot.equity));
 
-        equityChart.data.labels = labels;
-        equityChart.data.datasets[0].data = data;
-        equityChart.update();
+    const cutoff = range === '1W'
+        ? Date.now() - 7 * 24 * 60 * 60 * 1000
+        : range === '1M'
+            ? Date.now() - 30 * 24 * 60 * 60 * 1000
+            : Number.NEGATIVE_INFINITY;
+    const history = snapshots.filter(
+        snapshot => snapshot.timestamp.getTime() >= cutoff);
+
+    if (history.length === 0) {
+        line.setAttribute('points', '');
+        area.setAttribute('points', '');
+        return;
     }
+
+    const width = 1000;
+    const height = 300;
+    const padding = 12;
+    let minEquity = Math.min(...history.map(snapshot => snapshot.equity));
+    let maxEquity = Math.max(...history.map(snapshot => snapshot.equity));
+    if (minEquity === maxEquity) {
+        minEquity -= 1;
+        maxEquity += 1;
+    }
+
+    const plotWidth = width - padding * 2;
+    const plotHeight = height - padding * 2;
+    const points = history.map((snapshot, index) => {
+        const x = history.length === 1
+            ? (index === 0 ? padding : width - padding)
+            : padding + index / (history.length - 1) * plotWidth;
+        const y = height - padding -
+            (snapshot.equity - minEquity) /
+            (maxEquity - minEquity) * plotHeight;
+        return { x, y };
+    });
+
+    if (points.length === 1) {
+        points.push({ x: width - padding, y: points[0].y });
+    }
+
+    const pointList = points
+        .map(point => `${point.x},${point.y}`)
+        .join(' ');
+    line.setAttribute('points', pointList);
+    area.setAttribute(
+        'points',
+        `${padding},${height - padding} ${pointList} ` +
+        `${width - padding},${height - padding}`);
+
+    const colorName =
+        history[history.length - 1].equity >= history[0].equity
+            ? '--up'
+            : '--dn';
+    const color = getComputedStyle(document.documentElement)
+        .getPropertyValue(colorName)
+        .trim();
+    line.style.stroke = color;
+    area.style.fill = color;
 }

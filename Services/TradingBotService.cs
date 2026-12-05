@@ -1100,6 +1100,7 @@ namespace TradingBot.Services
             return new Dictionary<string, object>
             {
                 ["TotalEquity"] = portfolio.TotalEquity,
+                ["InitialBalance"] = portfolio.InitialBalance,
                 ["CurrentBalance"] = portfolio.CurrentBalance,
                 ["UnrealizedPnL"] = portfolio.UnrealizedPnL,
                 ["RealizedPnL"] = portfolio.RealizedPnL,

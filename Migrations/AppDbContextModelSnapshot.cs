@@ -100,6 +100,23 @@ namespace Trading_Bot_Website.Migrations
                     b.ToTable("BacktestResults");
                 });
 
+            modelBuilder.Entity("TradingBot.Models.EquitySnapshot", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("Timestamp")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal>("TotalEquity")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("EquitySnapshots");
+                });
+
             modelBuilder.Entity("TradingBot.Models.MarketData", b =>
                 {
                     b.Property<int>("Id")
