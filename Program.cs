@@ -98,6 +98,7 @@ builder.Services.AddScoped<INewsService, NewsService>(); // Register concrete cl
 builder.Services.AddScoped<NewsService>();
 builder.Services.AddHostedService<NewsWorker>();
 builder.Services.AddHostedService<RegimeManagerWorker>();
+builder.Services.AddHostedService<StopLossMonitorWorker>();
 
 // --- Safety Service (in-memory kill switch) ---
 builder.Services.AddSingleton<ISafetyService, SafetyService>();

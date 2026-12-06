@@ -73,8 +73,6 @@ namespace TradingBot.Services
                         await RunSignalEngineAsync(prices);
                     }
 
-                    // Check stop-loss / take-profit
-                    await tradingService.CheckStopLossAndTakeProfitAsync();
                     if (tick % PendingTradeResolveEveryNTicks == 0)
                         await tradingService.ResolvePendingTradesAsync();
 

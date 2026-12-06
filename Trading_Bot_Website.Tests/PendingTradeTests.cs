@@ -624,6 +624,68 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
+    public async Task Execute_trade_rejects_buy_after_price_drift_exceeds_half_percent()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var broker = new TestBroker { CurrentPrice = 50_300m };
+        var service = CreateTradingService(context, broker);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.ExecuteTradeAsync(
+                "BTCUSDT", TradeType.Buy, 0.001m,
+                signalPrice: 50_000m));
+
+        Assert.Equal(
+            "Price drifted too far from signal. Signal: 50000, Live: 50300",
+            exception.Message);
+        Assert.Equal(0, broker.MarketOrderCalls);
+        Assert.Empty(await context.Trades.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Execute_trade_retries_when_portfolio_changes_during_order()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+        var startingBalance = (await context.Portfolio.SingleAsync()).CurrentBalance;
+
+        var broker = new TestBroker
+        {
+            BeforeMarketOrder = async () =>
+            {
+                await using var concurrentContext = new AppDbContext(options);
+                var concurrentPortfolio =
+                    await concurrentContext.Portfolio.SingleAsync();
+                concurrentPortfolio.CurrentBalance += 100m;
+                await concurrentContext.SaveChangesAsync();
+            }
+        };
+        var service = CreateTradingService(context, broker);
+
+        await service.ExecuteTradeAsync("BTCUSDT", TradeType.Buy, 0.001m);
+
+        Assert.Equal(
+            startingBalance + 50m,
+            (await context.Portfolio.SingleAsync()).CurrentBalance);
+        Assert.Equal(TradeStatus.Executed,
+            (await context.Trades.SingleAsync()).Status);
+    }
+
+    [Fact]
     public async Task Close_trade_aborts_market_sell_when_oco_cancellation_fails()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -886,6 +948,7 @@ public sealed class PendingTradeTests
         public TradeFill? OrderByClientId { get; init; }
         public string? LastLookupClientOrderId { get; private set; }
         public Exception? OrderLookupException { get; init; }
+        public Func<Task>? BeforeMarketOrder { get; init; }
 
         public Task InitializeAsync(IEnumerable<string> symbols) => Task.CompletedTask;
         public Task<decimal> NormalizeQuantityAsync(string symbol, decimal quantity) =>
@@ -898,15 +961,19 @@ public sealed class PendingTradeTests
         public Task<decimal> GetAvailableBalanceAsync(string quoteCurrency) =>
             Task.FromResult(1_000_000m);
 
-        public Task<TradeFill> PlaceMarketOrderAsync(
+        public async Task<TradeFill> PlaceMarketOrderAsync(
             string symbol, string side, decimal quantity, string clientOrderId)
         {
             MarketOrderCalls++;
             LastClientOrderId = clientOrderId;
-            return MarketOrderException is null
-                ? Task.FromResult(MarketOrderFill ??
-                    new TradeFill("test-order", quantity, 50_000m, 0m, "USDT"))
-                : Task.FromException<TradeFill>(MarketOrderException);
+            if (MarketOrderException is not null)
+                throw MarketOrderException;
+
+            if (BeforeMarketOrder is not null)
+                await BeforeMarketOrder();
+
+            return MarketOrderFill ??
+                new TradeFill("test-order", quantity, 50_000m, 0m, "USDT");
         }
 
         public Task<TradeFill> PlaceClosingMarketOrderAsync(

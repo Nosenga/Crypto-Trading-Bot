@@ -9,7 +9,7 @@ namespace TradingBot.Services
             string symbol, TradeType type, decimal quantity,
             string? strategy = null, decimal? stopLoss = null,
             decimal? takeProfit = null, double confidence = 80,
-            string? signalSource = null);
+            string? signalSource = null, decimal? signalPrice = null);
 
         Task<Trade?> CloseTradeAsync(int tradeId);
         Task<List<Trade>> GetOpenTradesAsync();

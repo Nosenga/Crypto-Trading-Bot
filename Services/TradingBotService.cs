@@ -40,14 +40,14 @@ namespace TradingBot.Services
             string symbol, TradeType type, decimal quantity,
             string? strategy = null, decimal? stopLoss = null,
             decimal? takeProfit = null, double confidence = 80,
-            string? signalSource = null)
+            string? signalSource = null, decimal? signalPrice = null)
         {
             await _tradeLock.WaitAsync();
             try
             {
                 return await ExecuteTradeCoreAsync(
                     symbol, type, quantity, strategy, stopLoss, takeProfit,
-                    confidence, signalSource);
+                    confidence, signalSource, signalPrice);
             }
             finally
             {
@@ -117,7 +117,7 @@ namespace TradingBot.Services
         private async Task<Trade> ExecuteTradeCoreAsync(
             string symbol, TradeType type, decimal quantity,
             string? strategy, decimal? stopLoss, decimal? takeProfit,
-            double confidence, string? signalSource)
+            double confidence, string? signalSource, decimal? signalPrice)
         {
             symbol = symbol.Trim().ToUpperInvariant();
             var allowedSymbols = _configuration
@@ -163,6 +163,16 @@ namespace TradingBot.Services
 
             if (currentPrice == 0)
                 throw new InvalidOperationException($"Unable to get price for {symbol}");
+
+            if (type == TradeType.Buy && signalPrice is decimal referencePrice)
+            {
+                const decimal maxDrift = 0.005m;
+                if (currentPrice > referencePrice * (1 + maxDrift))
+                {
+                    throw new InvalidOperationException(
+                        $"Price drifted too far from signal. Signal: {referencePrice}, Live: {currentPrice}");
+                }
+            }
 
             if (stopLoss is > 0 && takeProfit is > 0)
             {
@@ -323,10 +333,14 @@ namespace TradingBot.Services
 
             // CurrentBalance is actual cash; realized P&L is reported
             // separately but is already reflected in cash after a close.
-            portfolio.CurrentBalance -= totalCost + entryFee;
-
-            portfolio.LastUpdated = DateTime.UtcNow;
-            await _context.SaveChangesAsync();
+            var portfolioDebit = totalCost + entryFee;
+            await SaveChangesWithPortfolioRetryAsync(
+                portfolio,
+                latestPortfolio =>
+                {
+                    latestPortfolio.CurrentBalance -= portfolioDebit;
+                    latestPortfolio.LastUpdated = DateTime.UtcNow;
+                });
 
             if (!isShadowTrade && stopLoss is > 0 && takeProfit is > 0)
             {
@@ -538,14 +552,7 @@ namespace TradingBot.Services
             // Return actual sale proceeds to cash. RealizedPnL is a reporting
             // metric and must not be added to TotalEquity a second time.
             var portfolio = await GetPortfolioAsync();
-            portfolio.CurrentBalance += exitValue - quoteExitFee;
-            portfolio.RealizedPnL += closingProfitLoss;
-
-            if (trade.ProfitLoss > 0) portfolio.WinningTrades++;
-            else if (trade.ProfitLoss < 0) portfolio.LosingTrades++;
-            portfolio.TotalTrades++;
-
-            portfolio.LastUpdated = DateTime.UtcNow;
+            var portfolioCredit = exitValue - quoteExitFee;
 
             if (!string.IsNullOrEmpty(trade.Strategy))
             {
@@ -561,13 +568,69 @@ namespace TradingBot.Services
                 }
             }
 
-            await _context.SaveChangesAsync();
+            await SaveChangesWithPortfolioRetryAsync(
+                portfolio,
+                latestPortfolio =>
+                {
+                    latestPortfolio.CurrentBalance += portfolioCredit;
+                    latestPortfolio.RealizedPnL += closingProfitLoss;
+
+                    if (trade.ProfitLoss > 0)
+                        latestPortfolio.WinningTrades++;
+                    else if (trade.ProfitLoss < 0)
+                        latestPortfolio.LosingTrades++;
+
+                    latestPortfolio.TotalTrades++;
+                    latestPortfolio.LastUpdated = DateTime.UtcNow;
+                });
 
             _logger.LogInformation(
                 "Closed trade #{Id} for {Symbol}: P&L = {PnL:C}",
                 tradeId, trade.Symbol, trade.ProfitLoss);
 
             return trade;
+        }
+
+        private async Task SaveChangesWithPortfolioRetryAsync(
+            Portfolio portfolio, Action<Portfolio> applyPortfolioChanges)
+        {
+            const int maxAttempts = 3;
+            for (var attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                applyPortfolioChanges(portfolio);
+                try
+                {
+                    await _context.SaveChangesAsync();
+                    return;
+                }
+                catch (DbUpdateConcurrencyException exception)
+                {
+                    var portfolioEntry = exception.Entries
+                        .FirstOrDefault(entry =>
+                            ReferenceEquals(entry.Entity, portfolio));
+                    if (portfolioEntry is null)
+                        throw;
+
+                    if (attempt == maxAttempts - 1)
+                        throw;
+
+                    var databaseValues =
+                        await portfolioEntry.GetDatabaseValuesAsync();
+                    if (databaseValues is null)
+                    {
+                        throw new InvalidOperationException(
+                            "Portfolio was deleted while saving a trade.",
+                            exception);
+                    }
+
+                    portfolioEntry.OriginalValues.SetValues(databaseValues);
+                    portfolioEntry.CurrentValues.SetValues(databaseValues);
+                    _logger.LogWarning(
+                        exception,
+                        "Retrying trade save after a portfolio concurrency conflict (attempt {Attempt}).",
+                        attempt + 2);
+                }
+            }
         }
 
         public async Task<List<Trade>> GetOpenTradesAsync()
@@ -1017,7 +1080,8 @@ namespace TradingBot.Services
                             await ExecuteTradeAsync(
                                 signal.Symbol, TradeType.Buy, quantity,
                                 strategy.Name, stopLossPrice, takeProfitPrice,
-                                signal.Confidence, signal.Source);
+                                signal.Confidence, signal.Source,
+                                signal.Price);
                             actionsTaken++;
                         }
                         catch (Exception ex)
