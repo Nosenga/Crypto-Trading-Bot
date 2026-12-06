@@ -53,6 +53,27 @@ namespace TradingBot.Controllers
                     "BTCUSDT market regime is not available yet.");
             }
 
+            var recentSignals = await _context.Signals
+                .OrderByDescending(signal => signal.GeneratedAt)
+                .ThenByDescending(signal => signal.Id)
+                .Take(3)
+                .ToListAsync();
+            var activeStrategyTypes = await _context.Strategies
+                .Where(strategy =>
+                    strategy.Status == Models.StrategyStatus.Active)
+                .Select(strategy => strategy.Type)
+                .Distinct()
+                .ToListAsync();
+            var activeSignalSources = activeStrategyTypes
+                .Select(GetSignalSource)
+                .OfType<string>()
+                .SelectMany(source => new[]
+                {
+                    source,
+                    $"{source} (15m)"
+                })
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
             var symbols = (_configuration
                 .GetSection("TradingBot:AllowedSymbols")
                 .Get<string[]>() ?? new[] { "BTCUSDT", "ETHUSDT" })
@@ -98,9 +119,12 @@ namespace TradingBot.Controllers
                 ActiveStrategies = (int)stats["ActiveStrategies"],
                 CurrentRegime = currentRegime,
                 StrategyAdvice = GetStrategyAdvice(currentRegime),
+                BotStatusReason = GetBotStatusReason(
+                    currentRegime, recentSignals, activeSignalSources),
                 RecentTrades = (List<Models.Trade>)stats["RecentTrades"],
                 OpenTrades = (List<Models.Trade>)stats["OpenTradeList"],
                 ActiveSignals = signals,
+                RecentSignals = recentSignals,
                 EquityHistory = equityHistory,
                 LivePrices = prices,
                 News = await _context.NewsSentiments
@@ -110,6 +134,52 @@ namespace TradingBot.Controllers
             };
 
             return View(viewModel);
+        }
+
+        private static string? GetSignalSource(Models.StrategyType type) =>
+            type switch
+            {
+                Models.StrategyType.MovingAverageCross => "MA Crossover",
+                Models.StrategyType.RSI => "RSI",
+                Models.StrategyType.MACD => "MACD",
+                Models.StrategyType.BollingerBands => "Bollinger Bands",
+                Models.StrategyType.BollingerReversion => "Bollinger Reversion",
+                Models.StrategyType.Confluence => "Confluence",
+                Models.StrategyType.VolumeBreakout => "Volume Breakout",
+                _ => null
+            };
+
+        private static string GetBotStatusReason(
+            string regime,
+            List<Models.Signal> recentSignals,
+            HashSet<string> activeSignalSources)
+        {
+            var latestMatchingSignal = recentSignals.FirstOrDefault(
+                signal => activeSignalSources.Contains(signal.Source));
+            if (latestMatchingSignal != null)
+            {
+                return latestMatchingSignal.IsExecuted
+                    ? $"The latest signal from {latestMatchingSignal.Source} " +
+                      "was executed."
+                    : $"The latest signal from {latestMatchingSignal.Source} " +
+                      "was not executed.";
+            }
+
+            return regime switch
+            {
+                "Trending" =>
+                    "Waiting for a valid setup. The market is Trending, so " +
+                    "mean-reversion signals (RSI/Bollinger) are being ignored.",
+                "Ranging" =>
+                    "Waiting for a valid setup. The market is Ranging, so " +
+                    "trend-following signals (MA Crossover/MACD) are being ignored.",
+                "Choppy" =>
+                    "Waiting for a valid setup. Market conditions are Choppy, " +
+                    "so strategy signals are being ignored until the regime is clearer.",
+                _ =>
+                    "Waiting for a valid setup. The market regime is " +
+                    "unavailable, so no recent signals match an active strategy."
+            };
         }
 
         private static string GetStrategyAdvice(string regime) =>

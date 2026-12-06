@@ -41,10 +41,23 @@ namespace TradingBot.Services
                 "TradingBot:News:EnforceVeto", false);
             var signals = new List<Signal>();
 
-            // Phase 2c: Only fetch closed candles
-            var data = await _context.MarketData
+            var macroCandle = await _context.MarketData
                 .Where(m => m.Symbol == symbol &&
                     m.Timeframe == "1h" && m.IsClosed)
+                .OrderByDescending(m => m.Timestamp)
+                .FirstOrDefaultAsync();
+
+            if (macroCandle?.SMA50 is not decimal macroSma50 ||
+                macroCandle.ADX is not decimal macroAdx ||
+                macroCandle.Close <= macroSma50 ||
+                macroAdx < 25m)
+            {
+                return signals;
+            }
+
+            var data = await _context.MarketData
+                .Where(m => m.Symbol == symbol &&
+                    m.Timeframe == "15m" && m.IsClosed)
                 .OrderByDescending(m => m.Timestamp)
                 .Take(100)
                 .ToListAsync();
@@ -158,7 +171,7 @@ namespace TradingBot.Services
                         Type = SignalType.Buy,
                         Price = latest.Close,
                         Confidence = 72,
-                        Source = "MA Crossover",
+                        Source = "MA Crossover (15m)",
                         Reason = "Golden Cross: SMA20 crossed above SMA50",
                         CandleTimestamp = latest.Timestamp
                     };
@@ -174,7 +187,7 @@ namespace TradingBot.Services
                         Type = SignalType.Sell,
                         Price = latest.Close,
                         Confidence = 70,
-                        Source = "MA Crossover",
+                        Source = "MA Crossover (15m)",
                         Reason = "Death Cross: SMA20 crossed below SMA50",
                         CandleTimestamp = latest.Timestamp
                     };
@@ -212,7 +225,7 @@ namespace TradingBot.Services
                     Type = SignalType.StrongBuy,
                     Price = latest.Close,
                     Confidence = confidence,
-                    Source = "RSI",
+                    Source = "RSI (15m)",
                     Reason = $"RSI oversold at {currentRSI:F1}",
                     CandleTimestamp = latest.Timestamp
                 };
@@ -229,7 +242,7 @@ namespace TradingBot.Services
                     Type = SignalType.StrongSell,
                     Price = latest.Close,
                     Confidence = confidence,
-                    Source = "RSI",
+                    Source = "RSI (15m)",
                     Reason = $"RSI overbought at {currentRSI:F1}",
                     CandleTimestamp = latest.Timestamp
                 };
@@ -255,7 +268,7 @@ namespace TradingBot.Services
                         Type = SignalType.Buy,
                         Price = latest.Close,
                         Confidence = 68,
-                        Source = "MACD",
+                        Source = "MACD (15m)",
                         Reason = "MACD crossed above zero line",
                         CandleTimestamp = latest.Timestamp
                     };
@@ -270,7 +283,7 @@ namespace TradingBot.Services
                         Type = SignalType.Sell,
                         Price = latest.Close,
                         Confidence = 68,
-                        Source = "MACD",
+                        Source = "MACD (15m)",
                         Reason = "MACD crossed below zero line",
                         CandleTimestamp = latest.Timestamp
                     };
@@ -299,7 +312,7 @@ namespace TradingBot.Services
                     Type = SignalType.Buy,
                     Price = latest.Close,
                     Confidence = 65,
-                    Source = "Bollinger Bands",
+                    Source = "Bollinger Bands (15m)",
                     Reason = "Price touched lower Bollinger Band",
                     CandleTimestamp = latest.Timestamp
                 };
@@ -313,7 +326,7 @@ namespace TradingBot.Services
                     Type = SignalType.Sell,
                     Price = latest.Close,
                     Confidence = 65,
-                    Source = "Bollinger Bands",
+                    Source = "Bollinger Bands (15m)",
                     Reason = "Price touched upper Bollinger Band",
                     CandleTimestamp = latest.Timestamp
                 };
@@ -333,7 +346,7 @@ namespace TradingBot.Services
                     Type = SignalType.StrongBuy,
                     Price = latest.Close,
                     Confidence = 80,
-                    Source = "Bollinger Reversion",
+                    Source = "Bollinger Reversion (15m)",
                     Reason = "Price touched or crossed the lower Bollinger Band",
                     CandleTimestamp = latest.Timestamp
                 };
@@ -348,7 +361,7 @@ namespace TradingBot.Services
                     Type = SignalType.Sell,
                     Price = latest.Close,
                     Confidence = 75,
-                    Source = "Bollinger Reversion",
+                    Source = "Bollinger Reversion (15m)",
                     Reason = "Price returned to or crossed above the 20-period SMA",
                     CandleTimestamp = latest.Timestamp
                 };
@@ -367,7 +380,7 @@ namespace TradingBot.Services
                     Type = SignalType.Sell,
                     Price = latest.Close,
                     Confidence = 75,
-                    Source = "Confluence",
+                    Source = "Confluence (15m)",
                     Reason = $"RSI is overbought at {rsi:F1}",
                     CandleTimestamp = latest.Timestamp
                 };
@@ -384,7 +397,7 @@ namespace TradingBot.Services
                         Type = SignalType.Sell,
                         Price = latest.Close,
                         Confidence = 75,
-                        Source = "Confluence",
+                        Source = "Confluence (15m)",
                         Reason = "MACD is below its signal line",
                         CandleTimestamp = latest.Timestamp
                     };
@@ -400,7 +413,7 @@ namespace TradingBot.Services
                         Type = SignalType.Buy,
                         Price = latest.Close,
                         Confidence = 75,
-                        Source = "Confluence",
+                        Source = "Confluence (15m)",
                         Reason = $"MACD is above its signal line and RSI is {currentRsi:F1}",
                         CandleTimestamp = latest.Timestamp
                     };
@@ -436,7 +449,7 @@ namespace TradingBot.Services
                 Type = SignalType.StrongBuy,
                 Price = latest.Close,
                 Confidence = 80,
-                Source = "Volume Breakout",
+                Source = "Volume Breakout (15m)",
                 Reason = brokePreviousHigh
                     ? "Price broke the prior 20-candle high on elevated volume"
                     : "Price closed above the 20-period SMA on elevated volume",

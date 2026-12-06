@@ -141,10 +141,10 @@ namespace TradingBot.Services
                     var signalService = symbolScope.ServiceProvider
                         .GetRequiredService<ISignalService>();
 
-                    // Fetch real 1h candles from Binance and update DB
+                    // Fetch real macro-trend and execution candles from Binance.
                     await marketService.RefreshRecentCandlesAsync(symbol, "1h", 100);
-                    
-                    // Generate signals based on the updated real candles
+                    await marketService.RefreshRecentCandlesAsync(symbol, "15m", 100);
+
                     await signalService.GenerateSignalsAsync(symbol);
                 }
                 catch (Exception ex)

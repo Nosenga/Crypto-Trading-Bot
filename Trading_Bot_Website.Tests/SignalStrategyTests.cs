@@ -21,7 +21,36 @@ public sealed class SignalStrategyTests
             latest.RSI = 20m;
         });
 
-        Assert.DoesNotContain(signals, signal => signal.Source == "RSI");
+        Assert.DoesNotContain(
+            signals, signal => signal.Source == "RSI (15m)");
+    }
+
+    [Theory]
+    [InlineData(99, 30)]
+    [InlineData(101, 24)]
+    public async Task Bearish_or_non_trending_hourly_candle_blocks_signals(
+        decimal macroClose, decimal macroAdx)
+    {
+        var signals = await GenerateSignalsAsync(
+            latest => latest.RSI = 20m,
+            macroClose,
+            macroAdx);
+
+        Assert.Empty(signals);
+    }
+
+    [Fact]
+    public async Task Signals_use_15_minute_source_and_candle_timestamp()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest => latest.RSI = 20m);
+
+        var signal = Assert.Single(
+            signals.Where(signal => signal.Source == "RSI (15m)"));
+        Assert.Equal("RSI (15m)", signal.Source);
+        Assert.Equal(
+            new DateTime(2026, 12, 1, 12, 15, 0, DateTimeKind.Utc),
+            signal.CandleTimestamp);
     }
 
     [Fact]
@@ -53,7 +82,7 @@ public sealed class SignalStrategyTests
         });
 
         Assert.DoesNotContain(
-            signals, signal => signal.Source == "Bollinger Bands");
+            signals, signal => signal.Source == "Bollinger Bands (15m)");
     }
 
     [Fact]
@@ -66,7 +95,7 @@ public sealed class SignalStrategyTests
         });
 
         Assert.Contains(signals, signal =>
-            signal.Source == "Bollinger Reversion" &&
+            signal.Source == "Bollinger Reversion (15m)" &&
             signal.Type == SignalType.StrongBuy);
     }
 
@@ -81,7 +110,7 @@ public sealed class SignalStrategyTests
         });
 
         Assert.Contains(signals, signal =>
-            signal.Source == "Bollinger Reversion" &&
+            signal.Source == "Bollinger Reversion (15m)" &&
             signal.Type == SignalType.Sell);
     }
 
@@ -96,7 +125,7 @@ public sealed class SignalStrategyTests
         });
 
         Assert.Contains(signals, signal =>
-            signal.Source == "Confluence" &&
+            signal.Source == "Confluence (15m)" &&
             signal.Type == SignalType.Buy);
     }
 
@@ -111,7 +140,7 @@ public sealed class SignalStrategyTests
         });
 
         Assert.Contains(signals, signal =>
-            signal.Source == "Confluence" &&
+            signal.Source == "Confluence (15m)" &&
             signal.Type == SignalType.Sell);
     }
 
@@ -126,7 +155,7 @@ public sealed class SignalStrategyTests
         });
 
         Assert.Contains(signals, signal =>
-            signal.Source == "Confluence" &&
+            signal.Source == "Confluence (15m)" &&
             signal.Type == SignalType.Sell);
     }
 
@@ -141,7 +170,7 @@ public sealed class SignalStrategyTests
         });
 
         Assert.Contains(aboveSma, signal =>
-            signal.Source == "Volume Breakout" &&
+            signal.Source == "Volume Breakout (15m)" &&
             signal.Type == SignalType.StrongBuy);
 
         var brokeHigh = await GenerateSignalsAsync(latest =>
@@ -153,7 +182,7 @@ public sealed class SignalStrategyTests
         });
 
         Assert.Contains(brokeHigh, signal =>
-            signal.Source == "Volume Breakout" &&
+            signal.Source == "Volume Breakout (15m)" &&
             signal.Type == SignalType.StrongBuy);
 
         var noPriceConfirmation = await GenerateSignalsAsync(latest =>
@@ -163,7 +192,7 @@ public sealed class SignalStrategyTests
         });
 
         Assert.DoesNotContain(noPriceConfirmation, signal =>
-            signal.Source == "Volume Breakout");
+            signal.Source == "Volume Breakout (15m)");
 
         var insufficientVolume = await GenerateSignalsAsync(latest =>
         {
@@ -174,7 +203,7 @@ public sealed class SignalStrategyTests
         });
 
         Assert.DoesNotContain(insufficientVolume, signal =>
-            signal.Source == "Volume Breakout");
+            signal.Source == "Volume Breakout (15m)");
 
         var belowSmaWithoutBreakout = await GenerateSignalsAsync(latest =>
         {
@@ -184,11 +213,13 @@ public sealed class SignalStrategyTests
         });
 
         Assert.DoesNotContain(belowSmaWithoutBreakout, signal =>
-            signal.Source == "Volume Breakout");
+            signal.Source == "Volume Breakout (15m)");
     }
 
     private static async Task<List<Signal>> GenerateSignalsAsync(
-        Action<MarketData> customizeLatest)
+        Action<MarketData> customizeLatest,
+        decimal macroClose = 101m,
+        decimal macroAdx = 30m)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -198,19 +229,36 @@ public sealed class SignalStrategyTests
         await using var context = new AppDbContext(options);
         await context.Database.EnsureCreatedAsync();
 
-        var now = DateTime.UtcNow;
+        var now = new DateTime(
+            2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        context.MarketData.Add(new MarketData
+        {
+            Symbol = "BTCUSDT",
+            Timeframe = "1h",
+            Open = 100m,
+            High = 102m,
+            Low = 99m,
+            Close = macroClose,
+            Volume = 100m,
+            Timestamp = now,
+            CloseTime = now.AddHours(1),
+            IsClosed = true,
+            SMA50 = 100m,
+            ADX = macroAdx
+        });
+
         var candles = Enumerable.Range(0, 50)
             .Select(index => new MarketData
             {
                 Symbol = "BTCUSDT",
-                Timeframe = "1h",
+                Timeframe = "15m",
                 Open = 100m,
                 High = 101m,
                 Low = 99m,
                 Close = 100m,
                 Volume = 100m,
-                Timestamp = now.AddHours(index),
-                CloseTime = now.AddHours(index + 1),
+                Timestamp = now.AddMinutes(index * 15),
+                CloseTime = now.AddMinutes((index + 1) * 15),
                 IsClosed = true,
                 SMA20 = 100m,
                 SMA50 = 100m,

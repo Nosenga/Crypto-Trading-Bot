@@ -1002,7 +1002,8 @@ namespace TradingBot.Services
                 // Only act on the freshest pending signal per symbol for this strategy.
                 var latestPerSymbol = pendingSignals
                     .Where(s =>
-                        s.Source == source &&
+                        (s.Source == source ||
+                         s.Source == $"{source} (15m)") &&
                         s.Symbol == strategy.Symbol)
                     .GroupBy(s => s.Symbol)
                     .Select(g => g.OrderByDescending(s => s.GeneratedAt).First());
