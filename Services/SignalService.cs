@@ -208,8 +208,8 @@ namespace TradingBot.Services
 
         private static DateTime CalculateExpiry(Signal signal) =>
             signal.Source.Contains("(15m)", StringComparison.OrdinalIgnoreCase)
-                // CandleTimestamp is the candle open; +15 minutes is its close.
-                ? signal.CandleTimestamp.AddMinutes(15)
+                // Expire one 15-minute bar after candle close: candle open + 30 minutes.
+                ? signal.CandleTimestamp.AddMinutes(30)
                 : signal.GeneratedAt.AddMinutes(60);
 
         private static bool SetNewsVetoReasonIfMissing(Signal signal)

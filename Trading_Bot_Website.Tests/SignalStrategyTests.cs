@@ -327,7 +327,7 @@ public sealed class SignalStrategyTests
     }
 
     [Fact]
-    public async Task Signal_15m_expires_at_source_candle_close_not_generation_plus_60_minutes()
+    public async Task Signal_15m_expires_one_bar_after_source_candle_close()
     {
         var beforeGeneration = DateTime.UtcNow;
         var signals = await GenerateSignalsAsync(
@@ -338,7 +338,7 @@ public sealed class SignalStrategyTests
         Assert.NotEmpty(signals);
         var signal = Assert.Single(signals.Where(item =>
             item.Source == "RSI (15m)"));
-        Assert.Equal(signal.CandleTimestamp.AddMinutes(15), signal.ExpiresAt);
+        Assert.Equal(signal.CandleTimestamp.AddMinutes(30), signal.ExpiresAt);
         Assert.True(signal.ExpiresAt < beforeGeneration.AddMinutes(60));
         Assert.True(afterGeneration >= beforeGeneration);
     }
@@ -352,7 +352,28 @@ public sealed class SignalStrategyTests
             item.Source == "RSI (15m)"));
         var twentyFiveMinutesAfterClose = signal.CandleTimestamp.AddMinutes(40);
         Assert.True(twentyFiveMinutesAfterClose > signal.ExpiresAt);
-        Assert.Equal(signal.CandleTimestamp.AddMinutes(15), signal.ExpiresAt);
+        Assert.Equal(signal.CandleTimestamp.AddMinutes(30), signal.ExpiresAt);
+    }
+
+    [Fact]
+    public void Signal_15m_with_19_00_16_generation_expires_at_19_15_and_is_executable_at_19_10()
+    {
+        var day = new DateTime(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc);
+        var signal = new Signal
+        {
+            Source = "RSI (15m)",
+            CandleTimestamp = day.AddHours(18).AddMinutes(45),
+            GeneratedAt = day.AddHours(19).AddMinutes(0).AddSeconds(16)
+        };
+        var method = typeof(SignalService).GetMethod(
+            "CalculateExpiry", System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic)!;
+        signal.ExpiresAt = (DateTime)method.Invoke(null, new object[] { signal })!;
+
+        var at1910 = day.AddHours(19).AddMinutes(10);
+        Assert.Equal(day.AddHours(19).AddMinutes(15), signal.ExpiresAt);
+        // The auto-trader considers a signal active while ExpiresAt is after its cycle time.
+        Assert.True(signal.ExpiresAt > at1910);
     }
 
     [Fact]
@@ -389,8 +410,8 @@ public sealed class SignalStrategyTests
         }, macroAdx: 19m);
         var signal = Assert.Single(signals.Where(item =>
             item.Source == "RSI (15m)"));
-        Assert.True(signal.ExpiresAt < signal.GeneratedAt);
-        Assert.Equal(candleOpen.AddMinutes(15), signal.ExpiresAt);
+        Assert.True(signal.ExpiresAt > signal.GeneratedAt);
+        Assert.Equal(candleOpen.AddMinutes(30), signal.ExpiresAt);
     }
 
     [Fact]
