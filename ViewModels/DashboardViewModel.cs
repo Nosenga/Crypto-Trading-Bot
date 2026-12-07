@@ -18,6 +18,7 @@ namespace TradingBot.ViewModels
         public int TotalTrades { get; set; }
         public int ActiveStrategies { get; set; }
         public string CurrentRegime { get; set; } = "Unavailable";
+        public Dictionary<string, string> RegimesBySymbol { get; set; } = new();
         public string StrategyAdvice { get; set; } = string.Empty;
         public string BotStatusReason { get; set; } = string.Empty;
         public List<Trade> RecentTrades { get; set; } = new();

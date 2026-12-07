@@ -337,6 +337,10 @@ namespace Trading_Bot_Website.Migrations
                     b.Property<DateTime>("CandleTimestamp")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("RejectionReason")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
                     b.Property<double>("Confidence")
                         .HasColumnType("REAL");
 
@@ -377,7 +381,7 @@ namespace Trading_Bot_Website.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Symbol", "Source", "CandleTimestamp")
+                    b.HasIndex("Symbol", "Source", "Type", "CandleTimestamp")
                         .IsUnique();
 
                     b.ToTable("Signals");

@@ -55,7 +55,7 @@ namespace TradingBot.Data
                 .ValueGeneratedNever();
 
             modelBuilder.Entity<Signal>()
-                .HasIndex(s => new { s.Symbol, s.Source, s.CandleTimestamp })
+                .HasIndex(s => new { s.Symbol, s.Source, s.Type, s.CandleTimestamp })
                 .IsUnique();
 
             // Seed default portfolio

@@ -110,9 +110,8 @@ namespace TradingBot.Services
                 }
             }
 
-            var expiresAt = DateTime.UtcNow.AddMinutes(60);
             foreach (var signal in signals)
-                signal.ExpiresAt = expiresAt;
+                signal.ExpiresAt = CalculateExpiry(signal);
 
             // Save signals
             if (signals.Any())
@@ -129,6 +128,21 @@ namespace TradingBot.Services
                     {
                         if (enforceNewsVeto)
                         {
+                            var vetoDuplicate = await _context.Signals.FirstOrDefaultAsync(s =>
+                                s.Symbol == signal.Symbol &&
+                                s.Source == signal.Source &&
+                                s.Type == signal.Type &&
+                                s.CandleTimestamp == signal.CandleTimestamp);
+                            if (vetoDuplicate is null)
+                            {
+                                signal.RejectionReason = "News veto blocked the buy.";
+                                _context.Signals.Add(signal);
+                                await _context.SaveChangesAsync();
+                            }
+                            else if (SetNewsVetoReasonIfMissing(vetoDuplicate))
+                            {
+                                await _context.SaveChangesAsync();
+                            }
                             _logger.LogWarning(
                                 "VETOED Buy signal for {Symbol}. News sentiment is too bearish ({Score}).",
                                 symbol, sentimentScore);
@@ -190,6 +204,20 @@ namespace TradingBot.Services
                 Reason = $"Micro-Target shallow RSI dip at {rsi:F1}",
                 CandleTimestamp = latest.Timestamp
             };
+        }
+
+        private static DateTime CalculateExpiry(Signal signal) =>
+            signal.Source.Contains("(15m)", StringComparison.OrdinalIgnoreCase)
+                // CandleTimestamp is the candle open; +15 minutes is its close.
+                ? signal.CandleTimestamp.AddMinutes(15)
+                : signal.GeneratedAt.AddMinutes(60);
+
+        private static bool SetNewsVetoReasonIfMissing(Signal signal)
+        {
+            if (!string.IsNullOrWhiteSpace(signal.RejectionReason))
+                return false;
+            signal.RejectionReason = "News veto blocked the buy.";
+            return true;
         }
 
         private Signal? AnalyzeMASignal(List<MarketData> data, MarketData latest)

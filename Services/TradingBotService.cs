@@ -71,6 +71,25 @@ namespace TradingBot.Services
         private static bool IsMicroTargetSignalSource(string? signalSource) =>
             signalSource is "MicroTarget" or "MicroTarget (15m)";
 
+        private async Task RecordSignalRejectionAsync(
+            string symbol, string? signalSource, decimal? signalPrice,
+            string rejectionReason)
+        {
+            if (string.IsNullOrWhiteSpace(signalSource))
+                return;
+            var signal = await _context.Signals
+                .Where(item => item.Symbol == symbol &&
+                    item.Source == signalSource && !item.IsExecuted &&
+                    (signalPrice == null || item.Price == signalPrice))
+                .OrderByDescending(item => item.GeneratedAt)
+                .ThenByDescending(item => item.Id)
+                .FirstOrDefaultAsync();
+            if (signal is null)
+                return;
+            signal.RejectionReason = rejectionReason;
+            await _context.SaveChangesAsync();
+        }
+
         private static decimal ReadNoteDecimal(
             string? notes, string key, decimal defaultValue)
         {
@@ -167,6 +186,8 @@ namespace TradingBot.Services
             // Kill switch blocks all order paths, including manual trades.
             if (_safety.IsKillSwitchActive)
             {
+                await RecordSignalRejectionAsync(
+                    symbol, signalSource, signalPrice, "Kill switch active.");
                 throw new InvalidOperationException(
                     $"Kill switch is active: {_safety.KillSwitchReason ?? "operator panic stop"}");
             }
@@ -187,6 +208,9 @@ namespace TradingBot.Services
                     tradeStrategy.Id, DateTime.UtcNow);
                 if (tradeCount >= maxDailyTrades)
                 {
+                    await RecordSignalRejectionAsync(
+                        symbol, signalSource, signalPrice,
+                        "MicroTarget daily cap reached.");
                     throw new InvalidOperationException(
                         $"MicroTarget daily trade cap ({maxDailyTrades}) reached for strategy '{tradeStrategy.Name}'.");
                 }
@@ -195,6 +219,8 @@ namespace TradingBot.Services
             await UpdatePortfolioAsync();
             if (_safety.IsKillSwitchActive)
             {
+                await RecordSignalRejectionAsync(
+                    symbol, signalSource, signalPrice, "Kill switch active.");
                 throw new InvalidOperationException(
                     $"Kill switch is active: {_safety.KillSwitchReason ?? "operator panic stop"}");
             }
@@ -219,6 +245,9 @@ namespace TradingBot.Services
                 var maxDrift = maxDriftPercent / 100m;
                 if (currentPrice > referencePrice * (1 + maxDrift))
                 {
+                    await RecordSignalRejectionAsync(
+                        symbol, signalSource, signalPrice,
+                        "Drift guard rejected the signal.");
                     throw new InvalidOperationException(
                         $"Price drifted too far from signal. Signal: {referencePrice}, Live: {currentPrice}");
                 }
@@ -1049,6 +1078,14 @@ namespace TradingBot.Services
         {
             if (_safety.IsKillSwitchActive)
             {
+                var blockedSignals = await _context.Signals
+                    .Where(signal => !signal.IsExecuted &&
+                        (signal.ExpiresAt == null || signal.ExpiresAt > DateTime.UtcNow))
+                    .ToListAsync();
+                foreach (var signal in blockedSignals)
+                    signal.RejectionReason = "Kill switch active.";
+                if (blockedSignals.Count > 0)
+                    await _context.SaveChangesAsync();
                 _logger.LogInformation(
                     "Auto-trading skipped: kill switch active ({Reason})",
                     _safety.KillSwitchReason);
@@ -1108,7 +1145,14 @@ namespace TradingBot.Services
                     var maxDailyTrades = _configuration.GetValue<int>(
                         "TradingBot:MicroTargetMode:MaxDailyTrades", 5);
                     if (dailyTrades >= maxDailyTrades)
+                    {
+                        foreach (var blocked in pendingSignals.Where(s =>
+                                     s.Symbol == strategy.Symbol &&
+                                     (s.Source == "MicroTarget" || s.Source == "MicroTarget (15m)")))
+                            blocked.RejectionReason = "MicroTarget daily cap reached.";
+                        await _context.SaveChangesAsync();
                         continue;
+                    }
                 }
 
                 var source = SignalSourceFor(strategy.Type);
@@ -1135,6 +1179,9 @@ namespace TradingBot.Services
 
                     if (!isStrategyActive && !isSellSignal)
                     {
+                        signal.RejectionReason = strategy.PausedBy == StrategyPauseSource.Manual
+                            ? "Strategy paused manually."
+                            : "Strategy paused by regime.";
                         signal.IsExecuted = true;
                         continue;
                     }
@@ -1142,6 +1189,7 @@ namespace TradingBot.Services
                     // Skip duplicate buys, but allow sell signals to reach the exit path.
                     if (openTrade != null && isBuySignal)
                     {
+                        signal.RejectionReason = "Strategy already has an open position.";
                         signal.IsExecuted = true;
                         continue;
                     }
@@ -1152,6 +1200,7 @@ namespace TradingBot.Services
                         var openCount = await _context.Trades.CountAsync(t => t.Status == TradeStatus.Executed);
                         if (openCount >= maxOpenPositions)
                         {
+                            signal.RejectionReason = "Maximum open positions reached.";
                             signal.IsExecuted = true;
                             continue;
                         }
@@ -1172,6 +1221,7 @@ namespace TradingBot.Services
 
                         if (quantity <= 0)
                         {
+                            signal.RejectionReason = "Trade quantity is below the executable minimum.";
                             signal.IsExecuted = true;
                             continue;
                         }
@@ -1190,6 +1240,7 @@ namespace TradingBot.Services
 
                         if (cost > portfolio.CurrentBalance)
                         {
+                            signal.RejectionReason = "Insufficient balance.";
                             signal.IsExecuted = true;
                             continue;
                         }
@@ -1219,6 +1270,12 @@ namespace TradingBot.Services
                         }
                         catch (Exception ex)
                         {
+                            if (ex.Message.Contains("drift", StringComparison.OrdinalIgnoreCase))
+                                signal.RejectionReason = "Drift guard rejected the signal.";
+                            else if (ex.Message.Contains("kill switch", StringComparison.OrdinalIgnoreCase))
+                                signal.RejectionReason = "Kill switch active.";
+                            else if (ex.Message.Contains("daily trade cap", StringComparison.OrdinalIgnoreCase))
+                                signal.RejectionReason = "MicroTarget daily cap reached.";
                             _logger.LogWarning(ex,
                                 "Auto-trade buy skipped for {Symbol} ({Strategy})",
                                 signal.Symbol, strategy.Name);

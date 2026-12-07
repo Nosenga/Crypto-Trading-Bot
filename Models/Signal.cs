@@ -42,6 +42,9 @@ namespace TradingBot.Models
         [StringLength(500)]
         public string? Reason { get; set; }
 
+        [StringLength(200)]
+        public string? RejectionReason { get; set; }
+
         public bool IsExecuted { get; set; }
         public DateTime GeneratedAt { get; set; } = DateTime.UtcNow;
         public DateTime? ExpiresAt { get; set; }

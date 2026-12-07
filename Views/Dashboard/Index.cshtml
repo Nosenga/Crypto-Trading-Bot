@@ -123,6 +123,12 @@
         </header>
         <div class="bd">
             <p class="regime-advice">@Model.StrategyAdvice</p>
+            @foreach (var regime in Model.RegimesBySymbol)
+            {
+                <div style="display:flex;justify-content:space-between;padding:5px 0;border-top:1px solid var(--bd);font-size:13px;">
+                    <span>@regime.Key</span><span class="regime-label">@regime.Value</span>
+                </div>
+            }
         </div>
     </div>
 

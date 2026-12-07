@@ -39,32 +39,32 @@ namespace TradingBot.Controllers
             var stats = await _tradingService.GetDashboardStatsAsync();
             var signals = await _signalService.GetActiveSignalsAsync();
 
-            string currentRegime;
-            try
+            var regimes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var symbol in (_configuration.GetSection("TradingBot:AllowedSymbols")
+                         .Get<string[]>() ?? new[] { "BTCUSDT", "ETHUSDT" })
+                     .Where(symbol => !string.IsNullOrWhiteSpace(symbol))
+                     .Select(symbol => symbol.Trim().ToUpperInvariant()).Distinct())
             {
-                currentRegime =
-                    await _signalService.GetMarketRegimeAsync("BTCUSDT");
+                try { regimes[symbol] = await _signalService.GetMarketRegimeAsync(symbol); }
+                catch (InvalidOperationException exception)
+                {
+                    regimes[symbol] = "Unavailable";
+                    _logger.LogInformation(exception, "{Symbol} market regime is not available yet.", symbol);
+                }
             }
-            catch (InvalidOperationException exception)
-            {
-                currentRegime = "Unavailable";
-                _logger.LogInformation(
-                    exception,
-                    "BTCUSDT market regime is not available yet.");
-            }
+            var currentRegime = regimes.GetValueOrDefault("BTCUSDT", "Unavailable");
 
             var recentSignals = await _context.Signals
                 .OrderByDescending(signal => signal.GeneratedAt)
                 .ThenByDescending(signal => signal.Id)
                 .Take(3)
                 .ToListAsync();
-            var activeStrategyTypes = await _context.Strategies
-                .Where(strategy =>
-                    strategy.Status == Models.StrategyStatus.Active)
-                .Select(strategy => strategy.Type)
-                .Distinct()
+            var reasoningSignals = await _context.Signals
+                .OrderByDescending(signal => signal.GeneratedAt)
+                .ThenByDescending(signal => signal.Id)
                 .ToListAsync();
-            var activeSignalSources = activeStrategyTypes
+            var strategies = await _context.Strategies.ToListAsync();
+            var activeSignalSources = strategies.Select(strategy => strategy.Type)
                 .Select(GetSignalSource)
                 .OfType<string>()
                 .SelectMany(source => new[]
@@ -118,9 +118,10 @@ namespace TradingBot.Controllers
                 TotalTrades = (int)stats["TotalTrades"],
                 ActiveStrategies = (int)stats["ActiveStrategies"],
                 CurrentRegime = currentRegime,
+                RegimesBySymbol = regimes,
                 StrategyAdvice = GetStrategyAdvice(currentRegime),
-                BotStatusReason = GetBotStatusReason(
-                    currentRegime, recentSignals, activeSignalSources),
+                BotStatusReason = await GetBotStatusReasonAsync(
+                    reasoningSignals, activeSignalSources, strategies, regimes),
                 RecentTrades = (List<Models.Trade>)stats["RecentTrades"],
                 OpenTrades = (List<Models.Trade>)stats["OpenTradeList"],
                 ActiveSignals = signals,
@@ -150,54 +151,52 @@ namespace TradingBot.Controllers
                 _ => null
             };
 
-        private static string GetBotStatusReason(
-            string regime,
+        private async Task<string> GetBotStatusReasonAsync(
             List<Models.Signal> recentSignals,
-            HashSet<string> activeSignalSources)
+            HashSet<string> activeSignalSources,
+            List<Models.Strategy> strategies,
+            Dictionary<string, string> regimes)
         {
             var latestMatchingSignal = recentSignals.FirstOrDefault(
-                signal => activeSignalSources.Contains(signal.Source));
+                signal => activeSignalSources.Contains(signal.Source) &&
+                    strategies.Any(strategy => strategy.Symbol == signal.Symbol &&
+                        GetSignalSource(strategy.Type) is string source &&
+                        (signal.Source == source || signal.Source == $"{source} (15m)")));
             if (latestMatchingSignal != null)
             {
-                return latestMatchingSignal.IsExecuted
-                    ? $"The latest signal from {latestMatchingSignal.Source} " +
-                      "was executed."
-                    : $"The latest signal from {latestMatchingSignal.Source} " +
-                      "was not executed.";
+                var signal = latestMatchingSignal;
+                if (signal.ExpiresAt is DateTime expires && expires <= DateTime.UtcNow)
+                    return $"Signal from {signal.Source} expired.";
+                if (!string.IsNullOrWhiteSpace(signal.RejectionReason))
+                    return signal.RejectionReason;
+                var tradeExists = await _context.Trades.AnyAsync(trade =>
+                    trade.Symbol == signal.Symbol && trade.SignalSource == signal.Source &&
+                    trade.Status != Models.TradeStatus.Cancelled);
+                if (signal.IsExecuted && tradeExists)
+                    return $"Signal from {signal.Source} was executed.";
+                return $"Signal from {signal.Source} is awaiting execution.";
             }
 
+            var regime = regimes.GetValueOrDefault("BTCUSDT", "Unavailable");
             return regime switch
             {
                 "Trending" =>
-                    "Waiting for a valid setup. The market is Trending, so " +
-                    "mean-reversion signals (RSI/Bollinger) are being ignored.",
+                    "Waiting for a valid setup. The market is trending; no matching signal is available.",
                 "Ranging" =>
-                    "Waiting for a valid setup. The market is Ranging, so " +
-                    "trend-following signals (MA Crossover/MACD) are being ignored.",
+                    "Waiting for a valid setup. The market is ranging; no matching signal is available.",
                 "Choppy" =>
-                    "Waiting for a valid setup. Market conditions are Choppy, " +
-                    "so strategy signals are being ignored until the regime is clearer.",
+                    "Waiting for a valid setup. Market conditions are choppy.",
                 _ =>
-                    "Waiting for a valid setup. The market regime is " +
-                    "unavailable, so no recent signals match an active strategy."
+                    "Waiting for a valid setup. The market regime is unavailable."
             };
         }
 
-        private static string GetStrategyAdvice(string regime) =>
-            regime switch
-            {
-                "Trending" =>
-                    "Market is trending strongly. MA Crossover is active. " +
-                    "Avoid mean-reversion strategies until volatility decreases.",
-                "Ranging" =>
-                    "Market is ranging. RSI and Bollinger strategies are " +
-                    "active; trend-following strategies are paused.",
-                "Choppy" =>
-                    "Market conditions are choppy. Exercise caution while " +
-                    "the market regime remains unclear.",
-                _ =>
-                    "Market regime is unavailable until a closed 1-hour " +
-                    "candle has enough data for ADX."
-            };
+        private static string GetStrategyAdvice(string regime) => regime switch
+        {
+            "Trending" => "Market is trending strongly. Review enabled strategies and their pause state.",
+            "Ranging" => "Market is ranging. Review enabled strategies and their pause state.",
+            "Choppy" => "Market conditions are choppy. Exercise caution while the regime remains unclear.",
+            _ => "Market regime is unavailable until a closed 1-hour candle has enough data for ADX."
+        };
     }
 }

@@ -15,6 +15,34 @@ namespace Trading_Bot_Website.Tests;
 public sealed class PendingTradeTests
 {
     [Fact]
+    public async Task Expired_15m_signal_is_not_executed_by_auto_cycle()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection).Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+        var candleOpen = DateTime.UtcNow.AddHours(-1);
+        var signal = new Signal
+        {
+            Symbol = "BTCUSDT", Type = SignalType.Buy, Price = 50_000m,
+            Source = "RSI (15m)", CandleTimestamp = candleOpen,
+            ExpiresAt = candleOpen.AddMinutes(30)
+        };
+        context.Signals.Add(signal);
+        await context.SaveChangesAsync();
+
+        var broker = new TestBroker();
+        var service = CreateTradingService(context, broker);
+        var actions = await service.RunAutoTradingCycleAsync();
+
+        Assert.Equal(0, actions);
+        Assert.False(signal.IsExecuted);
+        Assert.Equal(0, broker.MarketOrderCalls);
+    }
+
+    [Fact]
     public async Task Auto_trading_does_not_match_signals_for_other_symbols()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -734,6 +762,13 @@ public sealed class PendingTradeTests
             .Options;
         await using var context = new AppDbContext(options);
         await context.Database.EnsureCreatedAsync();
+        var signal = new Signal
+        {
+            Symbol = "BTCUSDT", Type = SignalType.Buy, Price = 50_000m,
+            Source = "RSI (15m)", CandleTimestamp = DateTime.UtcNow
+        };
+        context.Signals.Add(signal);
+        await context.SaveChangesAsync();
 
         var broker = new TestBroker { CurrentPrice = 50_300m };
         var service = CreateTradingService(context, broker);
@@ -741,13 +776,14 @@ public sealed class PendingTradeTests
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => service.ExecuteTradeAsync(
                 "BTCUSDT", TradeType.Buy, 0.001m,
-                signalPrice: 50_000m));
+                signalSource: signal.Source, signalPrice: 50_000m));
 
         Assert.Equal(
             "Price drifted too far from signal. Signal: 50000, Live: 50300",
             exception.Message);
         Assert.Equal(0, broker.MarketOrderCalls);
         Assert.Empty(await context.Trades.ToListAsync());
+        Assert.Equal("Drift guard rejected the signal.", signal.RejectionReason);
     }
 
     [Fact]

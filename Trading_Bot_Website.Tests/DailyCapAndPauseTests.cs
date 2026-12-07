@@ -200,6 +200,8 @@ public sealed class DailyCapAndPauseTests
         context.Trades.Add(CreateMicroTrade(
             strategy, TradeStatus.Closed, DateTime.UtcNow));
         strategy.Name = "Renamed MicroTarget";
+        var blockedSignal = CreateMicroSignal(SignalType.Buy);
+        context.Signals.Add(blockedSignal);
         await context.SaveChangesAsync();
 
         var broker = new TradingBotTestHelper.TestBroker
@@ -216,6 +218,8 @@ public sealed class DailyCapAndPauseTests
 
         Assert.Contains("daily trade cap", exception.Message);
         Assert.Equal(0, broker.MarketOrderCalls);
+        Assert.Equal("MicroTarget daily cap reached.",
+            blockedSignal.RejectionReason);
     }
 
     [Fact]

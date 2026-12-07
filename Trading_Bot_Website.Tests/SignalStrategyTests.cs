@@ -327,7 +327,7 @@ public sealed class SignalStrategyTests
     }
 
     [Fact]
-    public async Task Generated_signals_expire_one_hour_after_generation()
+    public async Task Signal_15m_expires_at_source_candle_close_not_generation_plus_60_minutes()
     {
         var beforeGeneration = DateTime.UtcNow;
         var signals = await GenerateSignalsAsync(
@@ -336,14 +336,61 @@ public sealed class SignalStrategyTests
         var afterGeneration = DateTime.UtcNow;
 
         Assert.NotEmpty(signals);
-        Assert.All(signals, signal =>
+        var signal = Assert.Single(signals.Where(item =>
+            item.Source == "RSI (15m)"));
+        Assert.Equal(signal.CandleTimestamp.AddMinutes(15), signal.ExpiresAt);
+        Assert.True(signal.ExpiresAt < beforeGeneration.AddMinutes(60));
+        Assert.True(afterGeneration >= beforeGeneration);
+    }
+
+    [Fact]
+    public async Task Signal_15m_is_not_executable_25_minutes_after_candle_close()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest => latest.RSI = 20m, macroAdx: 19m);
+        var signal = Assert.Single(signals.Where(item =>
+            item.Source == "RSI (15m)"));
+        var twentyFiveMinutesAfterClose = signal.CandleTimestamp.AddMinutes(40);
+        Assert.True(twentyFiveMinutesAfterClose > signal.ExpiresAt);
+        Assert.Equal(signal.CandleTimestamp.AddMinutes(15), signal.ExpiresAt);
+    }
+
+    [Fact]
+    public void Signal_1h_still_expires_60_minutes_after_generation()
+    {
+        var generated = DateTime.UtcNow;
+        var signal = new Signal { Source = "Example (1h)", GeneratedAt = generated };
+        var method = typeof(SignalService).GetMethod(
+            "CalculateExpiry", System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic)!;
+        Assert.Equal(generated.AddMinutes(60), method.Invoke(null, new object[] { signal }));
+    }
+
+    [Fact]
+    public void News_veto_does_not_overwrite_an_existing_signal_rejection_reason()
+    {
+        var signal = new Signal { RejectionReason = "Drift guard rejected the signal." };
+        var method = typeof(SignalService).GetMethod(
+            "SetNewsVetoReasonIfMissing", System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic)!;
+
+        Assert.False((bool)method.Invoke(null, new object[] { signal })!);
+        Assert.Equal("Drift guard rejected the signal.", signal.RejectionReason);
+    }
+
+    [Fact]
+    public async Task Signal_15m_delayed_generation_does_not_extend_candle_expiry()
+    {
+        var candleOpen = DateTime.UtcNow.AddMinutes(-20);
+        var signals = await GenerateSignalsAsync(latest =>
         {
-            Assert.NotNull(signal.ExpiresAt);
-            Assert.InRange(
-                signal.ExpiresAt.Value,
-                beforeGeneration.AddMinutes(60),
-                afterGeneration.AddMinutes(60));
-        });
+            latest.Timestamp = candleOpen;
+            latest.RSI = 20m;
+        }, macroAdx: 19m);
+        var signal = Assert.Single(signals.Where(item =>
+            item.Source == "RSI (15m)"));
+        Assert.True(signal.ExpiresAt < signal.GeneratedAt);
+        Assert.Equal(candleOpen.AddMinutes(15), signal.ExpiresAt);
     }
 
     [Fact]
