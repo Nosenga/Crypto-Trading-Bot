@@ -14,7 +14,7 @@ namespace TradingBot.Services
 
         // Bullish and Bearish keyword dictionaries
         private static readonly string[] BullishWords = { "surge", "rally", "bull", "approve", "adopt", "gain", "record", "soar", "etf", "inflow" };
-        private static readonly string[] BearishWords = { "crash", "ban", "hack", "sec", "sue", "drop", "bear", "dump", "outflow", "scam", "lawsuit" };
+        private static readonly string[] BearishWords = { "crash", "ban", "bans", "hack", "sec", "sue", "drop", "bear", "dump", "outflow", "scam", "lawsuit" };
 
         public NewsService(AppDbContext context, ILogger<NewsService> logger, IHttpClientFactory httpClientFactory)
         {
@@ -60,16 +60,17 @@ namespace TradingBot.Services
 
                     // Calculate Sentiment Score
                     double score = 0.0;
-                    var lowerTitle = title.ToLower();
                     
                     foreach (var word in BullishWords)
                         if (Regex.IsMatch(
-                            lowerTitle, $@"\b{Regex.Escape(word)}\b"))
+                            title, $@"\b{Regex.Escape(word)}\b",
+                            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                             score += 0.2;
 
                     foreach (var word in BearishWords)
                         if (Regex.IsMatch(
-                            lowerTitle, $@"\b{Regex.Escape(word)}\b"))
+                            title, $@"\b{Regex.Escape(word)}\b",
+                            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                             score -= 0.2;
 
                     // Clamp between -1.0 and 1.0

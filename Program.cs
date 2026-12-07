@@ -27,41 +27,39 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 // --- 2. READ CONFIGURATION ---
 var tradingMode = builder.Configuration["TradingBot:Mode"] ?? "Paper";
 var enableLiveOrders = builder.Configuration.GetValue<bool>("TradingBot:Binance:EnableLiveOrders");
-var liveAcknowledged = builder.Configuration.GetValue<bool>("TradingBot:Safety:LiveTradingAcknowledged");
-var refuseIfNotAcknowledged = builder.Configuration.GetValue<bool>("TradingBot:Safety:RefuseLiveIfNotAcknowledged", true);
+var liveAcknowledgementSource =
+    LiveTradingAcknowledgement.FindLocalSource(builder.Configuration);
 
 builder.Services.AddSingleton<IPriceFeed, BinancePriceFeed>();
 
 // --- 2a. STARTUP SAFETY GUARD ---
-// Refuse to start in Live mode with live orders enabled unless the operator
-// has explicitly acknowledged the risk in config. This is the third gate:
-// Mode=Live + EnableLiveOrders=true + LiveTradingAcknowledged=true.
-if (tradingMode.Equals("Live", StringComparison.OrdinalIgnoreCase) && enableLiveOrders)
+// Live mode requires an explicit acknowledgement from user-secrets or env.
+if (LiveTradingAcknowledgement.MustRefuseStartup(
+        tradingMode, liveAcknowledgementSource))
 {
-    if (refuseIfNotAcknowledged && !liveAcknowledged)
-    {
-        Console.ForegroundColor = ConsoleColor.Red;
-        Console.WriteLine("==============================================================");
-        Console.WriteLine(" REFUSING TO START");
-        Console.WriteLine(" Mode=Live AND EnableLiveOrders=true, but");
-        Console.WriteLine(" TradingBot:Safety:LiveTradingAcknowledged is not true.");
-        Console.WriteLine("");
-        Console.WriteLine(" This is a deliberate safety gate. Real money is at risk.");
-        Console.WriteLine(" Set TradingBot:Safety:LiveTradingAcknowledged=true only");
-        Console.WriteLine(" after you have read the security review and tested on");
-        Console.WriteLine(" Binance Spot Testnet.");
-        Console.WriteLine("==============================================================");
-        Console.ResetColor();
-        return; // exit before building the app
-    }
-
-    Console.ForegroundColor = ConsoleColor.Yellow;
+    Console.ForegroundColor = ConsoleColor.Red;
     Console.WriteLine("==============================================================");
-    Console.WriteLine(" !! LIVE TRADING MODE - REAL MONEY AT RISK !!               ");
-    Console.WriteLine(" Mode=Live, EnableLiveOrders=true, acknowledgement given.  ");
-    Console.WriteLine(" Orders will be sent to Binance with REAL funds.          ");
+    Console.WriteLine(" REFUSING TO START");
+    Console.WriteLine(" Live mode requires an acknowledgement from user-secrets or");
+    Console.WriteLine(" the TradingBot__Safety__LiveTradingAcknowledged environment variable.");
     Console.WriteLine("==============================================================");
     Console.ResetColor();
+    return; // exit before building the app
+}
+
+if (tradingMode.Equals("Live", StringComparison.OrdinalIgnoreCase))
+{
+    Console.WriteLine(
+        $"Live mode active; acknowledgement source: {liveAcknowledgementSource}.");
+    if (enableLiveOrders)
+    {
+        Console.ForegroundColor = ConsoleColor.Yellow;
+        Console.WriteLine("==============================================================");
+        Console.WriteLine(" !! LIVE TRADING MODE - REAL MONEY AT RISK !!               ");
+        Console.WriteLine(" Orders will be sent to Binance with REAL funds.          ");
+        Console.WriteLine("==============================================================");
+        Console.ResetColor();
+    }
 }
 
 // --- 3. REGISTER BROKER ---
@@ -218,3 +216,39 @@ app.MapControllerRoute(
 app.MapHub<TradingHub>("/tradingHub");
 
 app.Run();
+
+internal static class LiveTradingAcknowledgement
+{
+    private const string ConfigurationKey =
+        "TradingBot:Safety:LiveTradingAcknowledged";
+
+    internal static string? FindLocalSource(
+        Microsoft.Extensions.Configuration.IConfiguration configuration)
+    {
+        if (!bool.TryParse(configuration[ConfigurationKey], out var acknowledged) ||
+            !acknowledged || configuration is not Microsoft.Extensions.Configuration.IConfigurationRoot root)
+            return null;
+
+        foreach (var provider in root.Providers.Reverse())
+        {
+            if (!provider.TryGet(ConfigurationKey, out var value))
+                continue;
+            if (!bool.TryParse(value, out var providerAcknowledged) || !providerAcknowledged)
+                return null;
+
+            if (provider is Microsoft.Extensions.Configuration.EnvironmentVariables.EnvironmentVariablesConfigurationProvider)
+                return "environment variable";
+            if (provider.GetType().FullName ==
+                "Microsoft.Extensions.Configuration.UserSecrets.UserSecretsConfigurationProvider")
+                return "user-secrets";
+
+            // A higher-priority non-local provider supplied the true value.
+            return null;
+        }
+        return null;
+    }
+
+    internal static bool MustRefuseStartup(string mode, string? localSource) =>
+        mode.Equals("Live", StringComparison.OrdinalIgnoreCase) &&
+        localSource is null;
+}
