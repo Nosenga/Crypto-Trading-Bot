@@ -571,6 +571,26 @@ namespace Trading_Bot_Website.Migrations
                             TotalTrades = 0,
                             Type = 10,
                             WinningTrades = 0
+                        },
+                        new
+                        {
+                            Id = 7,
+                            CreatedAt = new DateTime(2026, 12, 7, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Scalps shallow 15-minute RSI dips during a bullish hourly trend",
+                            LosingTrades = 0,
+                            MaxDrawdown = 0m,
+                            MaxPositionSize = 10000m,
+                            Name = "Micro-Target Scalper",
+                            Parameters = "{}",
+                            RiskPerTradePercent = 1m,
+                            Status = 0,
+                            StopLossPercent = 2m,
+                            Symbol = "BTCUSDT",
+                            TakeProfitPercent = 0.5m,
+                            TotalProfitLoss = 0m,
+                            TotalTrades = 0,
+                            Type = 11,
+                            WinningTrades = 0
                         });
                 });
 

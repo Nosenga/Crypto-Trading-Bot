@@ -16,7 +16,8 @@ namespace TradingBot.Models
         Custom,
         BollingerReversion,
         Confluence,
-        VolumeBreakout
+        VolumeBreakout,
+        MicroTarget
     }
 
     public enum StrategyStatus

@@ -397,6 +397,98 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
+    public async Task Micro_target_trade_closes_at_configured_profit_threshold()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var trade = new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 100m,
+            Quantity = 1m,
+            TotalValue = 100m,
+            TakeProfit = 200m,
+            Status = TradeStatus.Executed,
+            ExecutedAt = DateTime.UtcNow,
+            SignalSource = "MicroTarget (15m)"
+        };
+        context.Trades.Add(trade);
+        await context.SaveChangesAsync();
+
+        var service = CreateTradingService(
+            context,
+            new TestBroker
+            {
+                CurrentPrice = 100.5m,
+                ClosingOrderFill = new TradeFill(
+                    "micro-target-close", 1m, 100.5m, 0m, "USDT")
+            },
+            microTargetProfitPercent: 0.5m);
+
+        var anyClosed = await service.CheckStopLossAndTakeProfitAsync();
+
+        Assert.True(anyClosed);
+        Assert.Equal(TradeStatus.TakeProfitHit, trade.Status);
+        Assert.Equal(100.5m, trade.ExitPrice);
+    }
+
+    [Fact]
+    public async Task Micro_target_does_not_exceed_configured_daily_trade_limit()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var context = new AppDbContext(options);
+        await context.Database.EnsureCreatedAsync();
+
+        var strategy = await context.Strategies.SingleAsync(
+            item => item.Type == StrategyType.MicroTarget);
+        context.Trades.Add(new Trade
+        {
+            Symbol = "BTCUSDT",
+            Type = TradeType.Buy,
+            EntryPrice = 100m,
+            Quantity = 1m,
+            TotalValue = 100m,
+            Status = TradeStatus.Closed,
+            Strategy = strategy.Name,
+            ExecutedAt = DateTime.UtcNow,
+            ClosedAt = DateTime.UtcNow
+        });
+        context.Signals.Add(new Signal
+        {
+            Symbol = "BTCUSDT",
+            Type = SignalType.Buy,
+            Price = 100m,
+            Source = "MicroTarget (15m)",
+            CandleTimestamp = DateTime.UtcNow
+        });
+        await context.SaveChangesAsync();
+
+        var broker = new TestBroker();
+        var service = CreateTradingService(
+            context,
+            broker,
+            microTargetEnabled: true,
+            microTargetMaxDailyTrades: 1);
+
+        var actions = await service.RunAutoTradingCycleAsync();
+
+        Assert.Equal(0, actions);
+        Assert.Equal(0, broker.MarketOrderCalls);
+        Assert.Single(await context.Trades.ToListAsync());
+    }
+
+    [Fact]
     public async Task Trade_with_symbol_outside_whitelist_is_rejected()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -905,13 +997,26 @@ public sealed class PendingTradeTests
         AppDbContext context,
         TestBroker broker,
         TestSafetyService? safety = null,
-        string[]? allowedSymbols = null)
+        string[]? allowedSymbols = null,
+        bool microTargetEnabled = false,
+        decimal? microTargetProfitPercent = null,
+        int? microTargetMaxDailyTrades = null)
     {
         var settings = new Dictionary<string, string?>
         {
             ["TradingBot:MaxPositionSize"] = "1000",
-            ["TradingBot:MaxOpenPositions"] = "10"
+            ["TradingBot:MaxOpenPositions"] = "10",
+            ["TradingBot:MicroTargetMode:Enabled"] =
+                microTargetEnabled.ToString()
         };
+        if (microTargetProfitPercent.HasValue)
+            settings["TradingBot:MicroTargetMode:TargetProfitPercent"] =
+                microTargetProfitPercent.Value.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture);
+        if (microTargetMaxDailyTrades.HasValue)
+            settings["TradingBot:MicroTargetMode:MaxDailyTrades"] =
+                microTargetMaxDailyTrades.Value.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture);
         if (allowedSymbols is not null)
         {
             for (var index = 0; index < allowedSymbols.Length; index++)

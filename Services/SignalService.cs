@@ -99,6 +99,14 @@ namespace TradingBot.Services
             if (volumeBreakoutSignal != null)
                 signals.Add(volumeBreakoutSignal);
 
+            if (_configuration.GetValue<bool>(
+                    "TradingBot:MicroTargetMode:Enabled"))
+            {
+                var microTargetSignal = AnalyzeMicroTargetSignal(latest);
+                if (microTargetSignal != null)
+                    signals.Add(microTargetSignal);
+            }
+
             var expiresAt = DateTime.UtcNow.AddMinutes(60);
             foreach (var signal in signals)
                 signal.ExpiresAt = expiresAt;
@@ -150,6 +158,23 @@ namespace TradingBot.Services
             }
 
             return signals;
+        }
+
+        private static Signal? AnalyzeMicroTargetSignal(MarketData latest)
+        {
+            if (latest.RSI is not decimal rsi || rsi >= 45m)
+                return null;
+
+            return new Signal
+            {
+                Symbol = latest.Symbol,
+                Type = SignalType.Buy,
+                Price = latest.Close,
+                Confidence = 65,
+                Source = "MicroTarget (15m)",
+                Reason = $"Micro-Target shallow RSI dip at {rsi:F1}",
+                CandleTimestamp = latest.Timestamp
+            };
         }
 
         private Signal? AnalyzeMASignal(List<MarketData> data, MarketData latest)

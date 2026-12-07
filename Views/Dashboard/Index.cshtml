@@ -230,8 +230,21 @@
 </div>
 
 @section Scripts {
+    @{
+        var chartHistory = Model.EquityHistory;
+        if (chartHistory.Count < 3)
+        {
+            var baseline = chartHistory.FirstOrDefault() ??
+                new EquitySnapshot
+                {
+                    Timestamp = DateTime.UtcNow,
+                    TotalEquity = Model.TotalEquity
+                };
+            chartHistory = Enumerable.Repeat(baseline, 3).ToList();
+        }
+    }
     <script>
-        window.equityHistory = @Html.Raw(Json.Serialize(Model.EquityHistory));
+        window.equityHistory = @Html.Raw(Json.Serialize(chartHistory));
     </script>
     <script src="~/js/dashboard.js"></script>
 }

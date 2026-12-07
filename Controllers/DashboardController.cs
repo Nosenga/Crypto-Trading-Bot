@@ -146,6 +146,7 @@ namespace TradingBot.Controllers
                 Models.StrategyType.BollingerReversion => "Bollinger Reversion",
                 Models.StrategyType.Confluence => "Confluence",
                 Models.StrategyType.VolumeBreakout => "Volume Breakout",
+                Models.StrategyType.MicroTarget => "MicroTarget",
                 _ => null
             };
 

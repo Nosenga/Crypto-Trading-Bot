@@ -35,6 +35,7 @@ function updateChart(range) {
     const padding = 12;
     let minEquity = Math.min(...history.map(snapshot => snapshot.equity));
     let maxEquity = Math.max(...history.map(snapshot => snapshot.equity));
+    const hasEquityChange = minEquity !== maxEquity;
     if (minEquity === maxEquity) {
         minEquity -= 1;
         maxEquity += 1;
@@ -62,8 +63,10 @@ function updateChart(range) {
     line.setAttribute('points', pointList);
     area.setAttribute(
         'points',
-        `${padding},${height - padding} ${pointList} ` +
-        `${width - padding},${height - padding}`);
+        hasEquityChange
+            ? `${padding},${height - padding} ${pointList} ` +
+              `${width - padding},${height - padding}`
+            : '');
 
     const colorName =
         history[history.length - 1].equity >= history[0].equity

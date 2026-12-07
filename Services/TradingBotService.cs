@@ -910,6 +910,20 @@ namespace TradingBot.Services
                     anyClosed = true;
                 }
             }
+            else if (IsMicroTargetTrade(trade) &&
+                trade.EntryPrice > 0 &&
+                (currentPrice - trade.EntryPrice) / trade.EntryPrice >=
+                _configuration.GetValue<decimal>(
+                    "TradingBot:MicroTargetMode:TargetProfitPercent",
+                    0.5m) / 100m)
+            {
+                var closed = await CloseTradeAsync(trade.Id);
+                if (closed != null)
+                {
+                    closed.Status = TradeStatus.TakeProfitHit;
+                    anyClosed = true;
+                }
+            }
             else if (trade.TakeProfit.HasValue && currentPrice >= trade.TakeProfit.Value)
             {
                 var closed = await CloseTradeAsync(trade.Id);
@@ -996,6 +1010,22 @@ namespace TradingBot.Services
 
             foreach (var strategy in activeStrategies)
             {
+                if (strategy.Type == StrategyType.MicroTarget)
+                {
+                    if (!_configuration.GetValue<bool>(
+                            "TradingBot:MicroTargetMode:Enabled"))
+                        continue;
+
+                    var startOfDayUtc = DateTime.UtcNow.Date;
+                    var dailyTrades = await _context.Trades.CountAsync(trade =>
+                        trade.Strategy == strategy.Name &&
+                        trade.ExecutedAt >= startOfDayUtc);
+                    var maxDailyTrades = _configuration.GetValue<int>(
+                        "TradingBot:MicroTargetMode:MaxDailyTrades", 5);
+                    if (dailyTrades >= maxDailyTrades)
+                        continue;
+                }
+
                 var source = SignalSourceFor(strategy.Type);
                 if (source == null) continue;
 
@@ -1135,8 +1165,12 @@ namespace TradingBot.Services
             StrategyType.BollingerReversion => "Bollinger Reversion",
             StrategyType.Confluence => "Confluence",
             StrategyType.VolumeBreakout => "Volume Breakout",
+            StrategyType.MicroTarget => "MicroTarget",
             _ => null
         };
+
+        private static bool IsMicroTargetTrade(Trade trade) =>
+            trade.SignalSource is "MicroTarget" or "MicroTarget (15m)";
 
         public async Task<Dictionary<string, object>> GetDashboardStatsAsync()
         {

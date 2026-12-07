@@ -54,6 +54,29 @@ public sealed class SignalStrategyTests
     }
 
     [Fact]
+    public async Task Micro_target_generates_buy_when_15_minute_rsi_is_below_45()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest => latest.RSI = 44.9m,
+            microTargetEnabled: true);
+
+        Assert.Contains(signals, signal =>
+            signal.Source == "MicroTarget (15m)" &&
+            signal.Type == SignalType.Buy);
+    }
+
+    [Fact]
+    public async Task Micro_target_does_not_generate_buy_at_rsi_45()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest => latest.RSI = 45m,
+            microTargetEnabled: true);
+
+        Assert.DoesNotContain(
+            signals, signal => signal.Source == "MicroTarget (15m)");
+    }
+
+    [Fact]
     public async Task Generated_signals_expire_one_hour_after_generation()
     {
         var beforeGeneration = DateTime.UtcNow;
@@ -219,7 +242,8 @@ public sealed class SignalStrategyTests
     private static async Task<List<Signal>> GenerateSignalsAsync(
         Action<MarketData> customizeLatest,
         decimal macroClose = 101m,
-        decimal macroAdx = 30m)
+        decimal macroAdx = 30m,
+        bool microTargetEnabled = false)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -276,7 +300,9 @@ public sealed class SignalStrategyTests
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["TradingBot:AllowedSymbols:0"] = "BTCUSDT"
+                ["TradingBot:AllowedSymbols:0"] = "BTCUSDT",
+                ["TradingBot:MicroTargetMode:Enabled"] =
+                    microTargetEnabled.ToString()
             })
             .Build();
         var service = new SignalService(

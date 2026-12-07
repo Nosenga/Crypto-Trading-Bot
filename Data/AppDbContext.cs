@@ -150,6 +150,20 @@ namespace TradingBot.Data
                     MaxPositionSize = 10000m,
                     Parameters = "{}",
                     CreatedAt = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc)
+                },
+                new Strategy
+                {
+                    Id = 7,
+                    Name = "Micro-Target Scalper",
+                    Description = "Scalps shallow 15-minute RSI dips during a bullish hourly trend",
+                    Type = StrategyType.MicroTarget,
+                    Symbol = "BTCUSDT",
+                    StopLossPercent = 2m,
+                    TakeProfitPercent = 0.5m,
+                    RiskPerTradePercent = 1m,
+                    MaxPositionSize = 10000m,
+                    Parameters = "{}",
+                    CreatedAt = new DateTime(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc)
                 }
             );
         }
