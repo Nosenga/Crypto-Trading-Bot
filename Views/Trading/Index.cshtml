@@ -148,6 +148,30 @@
                                                 <i class="fas fa-times"></i> Close
                                             </button>
                                         </form>
+                                        @if (trade.Notes?.Contains(
+                                                "IMPORTED_UNVERIFIED",
+                                                StringComparison.Ordinal) == true)
+                                        {
+                                            <div class="mt-2 text-warning">
+                                                Imported position — verify its entry price to enable rearming.
+                                            </div>
+                                            <form asp-action="VerifyImport"
+                                                  method="post" class="mt-2">
+                                                <input type="hidden" name="id"
+                                                       value="@trade.Id" />
+                                                <input type="number"
+                                                       name="entryPrice"
+                                                       min="0.00000001"
+                                                       step="any"
+                                                       required
+                                                       aria-label="Verified entry price"
+                                                       placeholder="Verified entry price" />
+                                                <button type="submit"
+                                                        class="btn btn-sm btn-outline-warning">
+                                                    Verify entry
+                                                </button>
+                                            </form>
+                                        }
                                     </td>
                                 </tr>
                             }

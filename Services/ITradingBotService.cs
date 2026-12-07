@@ -11,6 +11,7 @@ namespace TradingBot.Services
             decimal? takeProfit = null, double confidence = 80,
             string? signalSource = null, decimal? signalPrice = null);
 
+        Task<Trade> VerifyImportedTradeAsync(int tradeId, decimal entryPrice);
         Task<Trade?> CloseTradeAsync(int tradeId);
         Task<List<Trade>> GetOpenTradesAsync();
         Task<List<Trade>> GetTradeHistoryAsync(int count = 100);

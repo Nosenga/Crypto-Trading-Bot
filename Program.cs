@@ -88,7 +88,16 @@ else
 }
 
 // --- 4. OTHER SERVICES ---
-builder.Services.AddScoped<ITradingBotService, TradingBotService>();
+builder.Services.AddSingleton<ReconciliationGate>();
+builder.Services.AddScoped<ITradingBotService>(serviceProvider =>
+    new TradingBotService(
+        serviceProvider.GetRequiredService<AppDbContext>(),
+        serviceProvider.GetRequiredService<IMarketDataService>(),
+        serviceProvider.GetRequiredService<IBrokerClient>(),
+        serviceProvider.GetRequiredService<IConfiguration>(),
+        serviceProvider.GetRequiredService<ILogger<TradingBotService>>(),
+        serviceProvider.GetRequiredService<ISafetyService>(),
+        serviceProvider.GetRequiredService<ReconciliationGate>()));
 builder.Services.AddScoped<ISignalService, SignalService>();
 builder.Services.AddScoped<IBacktestService, BacktestService>();
 builder.Services.AddHttpClient();
@@ -97,6 +106,7 @@ builder.Services.AddScoped<NewsService>();
 builder.Services.AddHostedService<NewsWorker>();
 builder.Services.AddHostedService<RegimeManagerWorker>();
 builder.Services.AddHostedService<StopLossMonitorWorker>();
+builder.Services.AddHostedService<ReconciliationRetryWorker>();
 
 // --- Safety Service (in-memory kill switch) ---
 builder.Services.AddSingleton<ISafetyService, SafetyService>();
@@ -143,56 +153,21 @@ using (var scope = app.Services.CreateScope())
         .GetRequiredService<ITradingBotService>();
     await tradingService.ResolvePendingTradesAsync();
     db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
+    var reconciliationGate = app.Services
+        .GetRequiredService<ReconciliationGate>();
+    var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
 
     if (tradingMode.Equals("Live", StringComparison.OrdinalIgnoreCase))
     {
         var broker = scope.ServiceProvider.GetRequiredService<IBrokerClient>();
-        var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
-        var exchangePositions = await broker.GetOpenExchangePositionsAsync();
-        var dbPositions = await db.Trades
-            .Where(trade => trade.Status == TradeStatus.Executed)
-            .ToListAsync();
-        var importedPosition = false;
-
-        foreach (var exchangePosition in exchangePositions)
-        {
-            var ocoListId = exchangePosition.OcoListId;
-            if (string.IsNullOrEmpty(ocoListId))
-            {
-                logger.LogWarning(
-                    "Skipping exchange position {Symbol}: its OCO list ID is missing",
-                    exchangePosition.Symbol);
-                continue;
-            }
-
-            var alreadyTracked = dbPositions.Any(trade =>
-                trade.OcoListId == ocoListId);
-            if (alreadyTracked)
-                continue;
-
-            var ambiguousExistingPosition = dbPositions.Any(trade =>
-                trade.Symbol == exchangePosition.Symbol &&
-                trade.OcoListId == null);
-            if (ambiguousExistingPosition)
-            {
-                logger.LogWarning(
-                    "Exchange position {Symbol} has a bot OCO, but an unmarked DB position already exists; " +
-                    "skipping automatic import to avoid duplicating a position",
-                    exchangePosition.Symbol);
-                continue;
-            }
-
-            logger.LogWarning(
-                "Importing orphaned bot OCO position {Symbol} from Binance; entry price is estimated",
-                exchangePosition.Symbol);
-            db.Trades.Add(exchangePosition);
-            dbPositions.Add(exchangePosition);
-            importedPosition = true;
-        }
-
-        if (importedPosition)
-            await db.SaveChangesAsync();
+        await reconciliationGate.RunStartupAsync(
+            true,
+            () => ExchangePositionImporter.ImportAsync(db, broker, logger),
+            logger);
     }
+    else
+        await reconciliationGate.RunStartupAsync(
+            false, () => Task.CompletedTask, logger);
 }
 
 // --- 10. PIPELINE ---

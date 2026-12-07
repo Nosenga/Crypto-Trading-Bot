@@ -131,7 +131,12 @@ namespace TradingBot.Services
             foreach (var symbol in _symbols)
             {
                 if (!prices.TryGetValue(symbol, out var price) || price <= 0)
+                {
+                    _logger.LogWarning(
+                        "Signal engine skipped {Symbol}: no valid live price was returned",
+                        symbol);
                     continue;
+                }
 
                 try
                 {

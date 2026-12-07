@@ -193,6 +193,7 @@ public sealed class DashboardReasoningTests
                 ["OpenTradeList"] = new List<Trade>()
             });
         public Task<Trade> ExecuteTradeAsync(string symbol, TradeType type, decimal quantity, string? strategy = null, decimal? stopLoss = null, decimal? takeProfit = null, double confidence = 80, string? signalSource = null, decimal? signalPrice = null) => throw new NotImplementedException();
+        public Task<Trade> VerifyImportedTradeAsync(int tradeId, decimal entryPrice) => throw new NotImplementedException();
         public Task<Trade?> CloseTradeAsync(int tradeId) => throw new NotImplementedException();
         public Task<List<Trade>> GetOpenTradesAsync() => Task.FromResult(new List<Trade>());
         public Task<List<Trade>> GetTradeHistoryAsync(int count = 100) => Task.FromResult(new List<Trade>());

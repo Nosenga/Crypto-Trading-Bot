@@ -23,8 +23,33 @@ namespace TradingBot.Services
         // from your real DB).
         private decimal _paperBalance = 100000m;
 
-        public Task<decimal> GetCurrentPriceAsync(string symbol) =>
-            _priceFeed.GetCurrentPriceAsync(symbol);
+        public async Task<decimal> GetCurrentPriceAsync(string symbol)
+        {
+            var result = await GetCurrentPriceResultAsync(symbol);
+            return result.GetPriceOrThrow(symbol);
+        }
+
+        internal async Task<PriceResult> GetCurrentPriceResultAsync(string symbol)
+        {
+            if (_priceFeed is BinancePriceFeed binanceFeed)
+                return await binanceFeed.GetCurrentPriceResultAsync(symbol);
+            try
+            {
+                var price = await _priceFeed.GetCurrentPriceAsync(symbol);
+                return price > 0 ? PriceResult.Ok(price) :
+                    new PriceResult(PriceStatus.InvalidPayload, 0m,
+                        Error: "Price feed returned a non-positive price.");
+            }
+            catch (BinanceRateLimitedException exception)
+            {
+                return PriceResult.RateLimited(exception.RetryAfter);
+            }
+            catch (Exception exception)
+            {
+                return new PriceResult(PriceStatus.Failed, 0m,
+                    Error: exception.Message);
+            }
+        }
 
         public async Task RefreshFiltersAsync(IEnumerable<string> symbols)
         {

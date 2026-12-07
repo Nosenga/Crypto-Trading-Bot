@@ -26,6 +26,7 @@ namespace TradingBot.Services
         private readonly IConfiguration _configuration;
         private readonly ILogger<TradingBotService> _logger;
         private readonly ISafetyService _safety;
+        private readonly ReconciliationGate _reconciliationGate;
         private const decimal FeeRate = 0.001m; // 0.1% Binance rate
 
         public TradingBotService(
@@ -35,6 +36,21 @@ namespace TradingBot.Services
             IConfiguration configuration,
             ILogger<TradingBotService> logger,
             ISafetyService safety)
+            : this(
+                context, marketDataService, brokerClient, configuration,
+                logger, safety,
+                new ReconciliationGate(ReconciliationState.Reconciled))
+        {
+        }
+
+        internal TradingBotService(
+            AppDbContext context,
+            IMarketDataService marketDataService,
+            IBrokerClient brokerClient,
+            IConfiguration configuration,
+            ILogger<TradingBotService> logger,
+            ISafetyService safety,
+            ReconciliationGate reconciliationGate)
         {
             _safety = safety;
             _context = context;
@@ -42,6 +58,7 @@ namespace TradingBot.Services
             _brokerClient = brokerClient;
             _configuration = configuration;
             _logger = logger;
+            _reconciliationGate = reconciliationGate;
         }
 
         public async Task<Trade> ExecuteTradeAsync(
@@ -50,6 +67,13 @@ namespace TradingBot.Services
             decimal? takeProfit = null, double confidence = 80,
             string? signalSource = null, decimal? signalPrice = null)
         {
+            if (type == TradeType.Buy && !_reconciliationGate.IsOpen)
+            {
+                throw new InvalidOperationException(
+                    $"Buy refused: startup exchange reconciliation is " +
+                    $"{_reconciliationGate.GetState()}.");
+            }
+
             // Hold the lock through the MicroTarget cap check and pending-row save.
             await _tradeLock.WaitAsync();
             try
@@ -66,6 +90,38 @@ namespace TradingBot.Services
 
         private static string Truncate(string s, int max = 450) =>
             s.Length <= max ? s : s[..max];
+
+        private async Task<PriceResult> GetCurrentPriceResultAsync(string symbol)
+        {
+            try
+            {
+                if (_brokerClient is BinanceBroker binanceBroker)
+                {
+                    var result = await binanceBroker.GetCurrentPriceResultAsync(symbol);
+                    if (result.Status == PriceStatus.Ok && result.Price <= 0)
+                        return new PriceResult(PriceStatus.InvalidPayload, 0m,
+                            Error: "Price provider returned a non-positive price.");
+                    return result;
+                }
+                if (_brokerClient is PaperBroker paperBroker)
+                    return await paperBroker.GetCurrentPriceResultAsync(symbol);
+
+                var price = await _brokerClient.GetCurrentPriceAsync(symbol);
+                return price > 0
+                    ? PriceResult.Ok(price)
+                    : new PriceResult(PriceStatus.InvalidPayload, 0m,
+                        Error: "Broker returned a non-positive price.");
+            }
+            catch (BinanceRateLimitedException exception)
+            {
+                return PriceResult.RateLimited(exception.RetryAfter);
+            }
+            catch (Exception exception)
+            {
+                return new PriceResult(PriceStatus.Failed, 0m,
+                    Error: exception.Message);
+            }
+        }
 
         private static decimal MicroTargetExitPrice(
             decimal entryPrice, decimal targetPercent, decimal feeRate)
@@ -272,10 +328,12 @@ namespace TradingBot.Services
                     $"Quantity too small after rounding for {symbol}.");
 
             // 1. Get price FROM THE BROKER instead of MarketDataService
-            var currentPrice = await _brokerClient.GetCurrentPriceAsync(symbol);
-
-            if (currentPrice == 0)
-                throw new InvalidOperationException($"Unable to get price for {symbol}");
+            var priceResult = await GetCurrentPriceResultAsync(symbol);
+            if (priceResult.Status != PriceStatus.Ok || priceResult.Price <= 0)
+                throw new InvalidOperationException(
+                    $"Buy aborted: price fetch for {symbol} returned " +
+                    $"{priceResult.Status}: {priceResult.Error ?? "no valid price"}.");
+            var currentPrice = priceResult.Price;
 
             if (type == TradeType.Buy && signalPrice is decimal referencePrice)
             {
@@ -583,6 +641,33 @@ namespace TradingBot.Services
             return result.Trade;
         }
 
+        public async Task<Trade> VerifyImportedTradeAsync(
+            int tradeId, decimal entryPrice)
+        {
+            var trade = await _context.Trades
+                .FirstOrDefaultAsync(item => item.Id == tradeId);
+            if (trade is null ||
+                trade.Status != TradeStatus.Executed ||
+                !ExchangePositionImporter.IsImportedUnverified(trade))
+            {
+                throw new InvalidOperationException(
+                    "Trade is not an imported position.");
+            }
+
+            if (entryPrice <= 0)
+            {
+                throw new InvalidOperationException(
+                    "Entry price must be greater than zero.");
+            }
+
+            trade.EntryPrice = entryPrice;
+            trade.TotalValue = entryPrice * trade.Quantity;
+            trade.Notes =
+                ExchangePositionImporter.RemoveImportedMarker(trade.Notes);
+            await _context.SaveChangesAsync();
+            return trade;
+        }
+
         private async Task<CloseTradeResult> CloseTradeWithOutcomeAsync(
             int tradeId)
         {
@@ -611,16 +696,15 @@ namespace TradingBot.Services
             // parameter and gate on it — do NOT change this silently.
 
             // Get current price FROM THE BROKER
-            var currentPrice = await _brokerClient.GetCurrentPriceAsync(trade.Symbol);
-
-            // Phase 0: price-0 guard. A network blip must never close a trade at 0.
-            if (currentPrice <= 0)
+            var priceResult = await GetCurrentPriceResultAsync(trade.Symbol);
+            if (priceResult.Status != PriceStatus.Ok || priceResult.Price <= 0)
             {
                 _logger.LogWarning(
-                    "CloseTradeAsync skipped for #{Id} {Symbol}: invalid price {Price}",
-                    trade.Id, trade.Symbol, currentPrice);
+                    "CloseTradeAsync skipped for #{Id} {Symbol}: price fetch status {Status}: {Error}",
+                    trade.Id, trade.Symbol, priceResult.Status, priceResult.Error);
                 return new CloseTradeResult(null, false);
             }
+            var currentPrice = priceResult.Price;
 
             var closeSide = trade.Type == TradeType.Buy ? "SELL" : "BUY";
             if (!string.IsNullOrEmpty(trade.OcoListId))
@@ -767,7 +851,9 @@ namespace TradingBot.Services
             var portfolio = await GetPortfolioAsync();
             var portfolioCredit = exitValue - quoteExitFee;
 
-            if (!string.IsNullOrEmpty(trade.Strategy))
+            var importedUnverified =
+                ExchangePositionImporter.IsImportedUnverified(trade);
+            if (!importedUnverified && !string.IsNullOrEmpty(trade.Strategy))
             {
                 var owningStrategy = await _context.Strategies
                     .FirstOrDefaultAsync(s => s.Name == trade.Strategy);
@@ -788,12 +874,15 @@ namespace TradingBot.Services
                     latestPortfolio.CurrentBalance += portfolioCredit;
                     latestPortfolio.RealizedPnL += closingProfitLoss;
 
-                    if (trade.ProfitLoss > 0)
-                        latestPortfolio.WinningTrades++;
-                    else if (trade.ProfitLoss < 0)
-                        latestPortfolio.LosingTrades++;
+                    if (!importedUnverified)
+                    {
+                        if (trade.ProfitLoss > 0)
+                            latestPortfolio.WinningTrades++;
+                        else if (trade.ProfitLoss < 0)
+                            latestPortfolio.LosingTrades++;
 
-                    latestPortfolio.TotalTrades++;
+                        latestPortfolio.TotalTrades++;
+                    }
                     latestPortfolio.LastUpdated = DateTime.UtcNow;
                 });
 
@@ -887,33 +976,26 @@ namespace TradingBot.Services
             var symbols = openTrades.Select(t => t.Symbol).Distinct().ToList();
 
             // Use Broker for prices to ensure accuracy
-            var prices = new Dictionary<string, decimal>();
+            var prices = new Dictionary<string, PriceResult>();
             foreach (var sym in symbols)
             {
-                try
-                {
-                    var price = await _brokerClient.GetCurrentPriceAsync(sym);
-                    if (price > 0)
-                        prices[sym] = price;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex,
-                        "Portfolio refresh: price unavailable for {Symbol}", sym);
-                }
+                prices[sym] = await GetCurrentPriceResultAsync(sym);
             }
 
             foreach (var trade in openTrades)
             {
-                var currentPrice = prices.GetValueOrDefault(trade.Symbol, 0);
-                if (currentPrice <= 0)
+                if (!prices.TryGetValue(trade.Symbol, out var priceResult) ||
+                    priceResult.Status != PriceStatus.Ok || priceResult.Price <= 0)
                 {
                     hasMissingPrice = true;
                     _logger.LogWarning(
-                        "Skipping P&L for trade #{Id} {Symbol}: invalid price {Price}",
-                        trade.Id, trade.Symbol, currentPrice);
+                        "Skipping P&L for trade #{Id} {Symbol}: price status {Status}: {Error}",
+                        trade.Id, trade.Symbol,
+                        priceResult?.Status ?? PriceStatus.Failed,
+                        priceResult?.Error ?? "price result missing");
                     continue;
                 }
+                var currentPrice = priceResult.Price;
 
                 var grossPnL = trade.Type == TradeType.Buy
                     ? (currentPrice - trade.EntryPrice) * trade.Quantity
@@ -1087,29 +1169,23 @@ namespace TradingBot.Services
 {
     var openTrades = await GetOpenTradesAsync();
     var anyClosed = false;
+    var prices = new Dictionary<string, PriceResult>(StringComparer.OrdinalIgnoreCase);
 
     foreach (var trade in openTrades)
     {
-        decimal currentPrice;
-        try
+        if (!prices.TryGetValue(trade.Symbol, out var priceResult))
         {
-            currentPrice = await _brokerClient.GetCurrentPriceAsync(trade.Symbol);
+            priceResult = await GetCurrentPriceResultAsync(trade.Symbol);
+            prices[trade.Symbol] = priceResult;
         }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex,
-                "SL/TP check skipped for trade #{Id} {Symbol}: price unavailable",
-                trade.Id, trade.Symbol);
-            continue;
-        }
-
-        if (currentPrice <= 0)
+        if (priceResult.Status != PriceStatus.Ok || priceResult.Price <= 0)
         {
             _logger.LogWarning(
-                "SL/TP check skipped for trade #{Id} {Symbol}: invalid price {Price}",
-                trade.Id, trade.Symbol, currentPrice);
+                "SL/TP check skipped for trade #{Id} {Symbol}: price status {Status}: {Error}",
+                trade.Id, trade.Symbol, priceResult.Status, priceResult.Error);
             continue;
         }
+        var currentPrice = priceResult.Price;
 
         // --- LOGIC FOR BUY POSITIONS ---
         if (trade.Type == TradeType.Buy)
@@ -1297,6 +1373,14 @@ namespace TradingBot.Services
                         continue;
                     }
 
+                    if (isBuySignal && !_reconciliationGate.IsOpen)
+                    {
+                        signal.RejectionReason =
+                            "Startup exchange reconciliation is incomplete; new buys are disabled.";
+                        signal.IsExecuted = true;
+                        continue;
+                    }
+
                     // Skip duplicate buys, but allow sell signals to reach the exit path.
                     if (openTrade != null && isBuySignal)
                     {
@@ -1448,6 +1532,9 @@ namespace TradingBot.Services
             var windowStart = now.AddHours(-24);
             return _context.Trades.CountAsync(trade =>
                 trade.StrategyId == strategyId &&
+                (trade.Notes == null ||
+                 !trade.Notes.Contains(
+                     ExchangePositionImporter.ImportedUnverifiedMarker)) &&
                 (trade.Status == TradeStatus.Pending ||
                  trade.Status == TradeStatus.Executed ||
                  trade.Status == TradeStatus.Closed ||
@@ -1471,7 +1558,10 @@ namespace TradingBot.Services
                 TradeStatus.TakeProfitHit
             };
             var recentTrades = await _context.Trades
-                .Where(t => closedStatuses.Contains(t.Status))
+                .Where(t => closedStatuses.Contains(t.Status) &&
+                    (t.Notes == null ||
+                     !t.Notes.Contains(
+                         ExchangePositionImporter.ImportedUnverifiedMarker)))
                 .OrderByDescending(t => t.ClosedAt)
                 .Take(20)
                 .ToListAsync();

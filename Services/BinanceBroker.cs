@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net;
 using System.Threading;
 using Binance.Net.Clients;
 using Binance.Net.Enums;
@@ -22,6 +23,7 @@ public class BinanceBroker : IBrokerClient
     private readonly string _apiSecret;
     private readonly bool _enableLiveOrders;
     private readonly bool _useTestnet;
+    private readonly BinanceBackoffGate _backoffGate;
     private readonly ISafetyService _safety;
     private readonly IPriceFeed _priceFeed;
     private readonly ConcurrentDictionary<string, (decimal StepSize, decimal MinNotional, decimal TickSize)> _filters =
@@ -40,10 +42,21 @@ public class BinanceBroker : IBrokerClient
         IConfiguration configuration,
         ISafetyService safety,
         IPriceFeed priceFeed)
+        : this(logger, configuration, safety, priceFeed, BinanceBackoffGate.Shared)
+    {
+    }
+
+    internal BinanceBroker(
+        ILogger<BinanceBroker> logger,
+        IConfiguration configuration,
+        ISafetyService safety,
+        IPriceFeed priceFeed,
+        BinanceBackoffGate backoffGate)
     {
         _logger = logger;
         _safety = safety;
         _priceFeed = priceFeed;
+        _backoffGate = backoffGate;
 
         _apiKey = configuration["TradingBot:Binance:ApiKey"]
             ?? throw new InvalidOperationException(
@@ -61,6 +74,7 @@ public class BinanceBroker : IBrokerClient
 
     private BinanceClient CreateClient()
     {
+        _backoffGate.EnsureOpen();
         return new BinanceClient(new BinanceClientOptions
         {
             ApiCredentials = new BinanceApiCredentials(_apiKey, _apiSecret),
@@ -161,23 +175,26 @@ public class BinanceBroker : IBrokerClient
 
     public async Task<decimal> GetCurrentPriceAsync(string symbol)
     {
+        var result = await GetCurrentPriceResultAsync(symbol);
+        return result.GetPriceOrThrow(symbol);
+    }
+
+    internal async Task<PriceResult> GetCurrentPriceResultAsync(string symbol)
+    {
+        if (string.IsNullOrWhiteSpace(symbol))
+            return new PriceResult(PriceStatus.InvalidPayload, 0m, Error: "Symbol is required.");
+        if (_backoffGate.TryGetRetryAfter(out var retryAfter))
+            return PriceResult.RateLimited(retryAfter);
+
         try
         {
-            using var client = CreateClient();
-
-            var result = await client.SpotApi.ExchangeData.GetPriceAsync(symbol);
-
-            if (!result.Success)
-            {
-                _logger.LogWarning(
-                    "Binance price request for {Symbol} failed: {Error}",
-                    symbol,
-                    result.Error?.Message);
-
-                return 0m;
-            }
-
-            return result.Data.Price;
+            var result = _priceFeed is BinancePriceFeed binanceFeed
+                ? await binanceFeed.GetCurrentPriceResultAsync(symbol)
+                : await WrapPriceFeedAsync(symbol);
+            if (result.Status == PriceStatus.Ok && result.Price <= 0)
+                return new PriceResult(PriceStatus.InvalidPayload, 0m,
+                    Error: "Binance returned a non-positive price.");
+            return result;
         }
         catch (Exception ex)
         {
@@ -185,8 +202,29 @@ public class BinanceBroker : IBrokerClient
                 ex,
                 "Failed to retrieve Binance price for {Symbol}",
                 symbol);
+            return ex is BinanceRateLimitedException limited
+                ? PriceResult.RateLimited(limited.RetryAfter)
+                : new PriceResult(PriceStatus.Failed, 0m, Error: ex.Message);
+        }
+    }
 
-            return 0m;
+    private async Task<PriceResult> WrapPriceFeedAsync(string symbol)
+    {
+        try
+        {
+            var price = await _priceFeed.GetCurrentPriceAsync(symbol);
+            return price > 0
+                ? PriceResult.Ok(price)
+                : new PriceResult(PriceStatus.InvalidPayload, 0m,
+                    Error: "Price feed returned a non-positive price.");
+        }
+        catch (BinanceRateLimitedException exception)
+        {
+            return PriceResult.RateLimited(exception.RetryAfter);
+        }
+        catch (Exception exception)
+        {
+            return new PriceResult(PriceStatus.Failed, 0m, Error: exception.Message);
         }
     }
 
@@ -200,12 +238,19 @@ public class BinanceBroker : IBrokerClient
 
             if (!result.Success)
             {
+                if (RecordRateLimit(result.ResponseStatusCode,
+                    result.ResponseHeaders, result.Error?.Message,
+                    result.Error?.Code, out var retryAfter))
+                    throw new BinanceRateLimitedException(
+                        "Binance account request was rate limited.", retryAfter);
                 _logger.LogWarning(
                     "Binance account request failed: {Error}",
                     result.Error?.Message);
 
                 return 0m;
             }
+
+            _backoffGate.RecordSuccess();
 
             var balance = result.Data.Balances.FirstOrDefault(b =>
                 string.Equals(
@@ -214,6 +259,10 @@ public class BinanceBroker : IBrokerClient
                     StringComparison.OrdinalIgnoreCase));
 
             return balance?.Available ?? 0m;
+        }
+        catch (BinanceRateLimitedException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -236,10 +285,14 @@ public class BinanceBroker : IBrokerClient
             var ocoResult = await client.SpotApi.Trading.GetOpenOcoOrdersAsync();
             if (!ocoResult.Success)
             {
-                _logger.LogError(
-                    "Failed to fetch open OCO orders during reconciliation: {Error}",
-                    ocoResult.Error?.Message);
-                return trades;
+                if (RecordRateLimit(ocoResult.ResponseStatusCode,
+                    ocoResult.ResponseHeaders, ocoResult.Error?.Message,
+                    ocoResult.Error?.Code, out var retryAfter))
+                    throw new BinanceRateLimitedException(
+                        "Binance open OCO lookup was rate limited.", retryAfter);
+                throw new InvalidOperationException(
+                    $"Failed to fetch open OCO orders during reconciliation: " +
+                    $"{ocoResult.Error?.Message ?? "unknown exchange error"}.");
             }
 
             var botOcoOrders = ocoResult.Data
@@ -252,10 +305,14 @@ public class BinanceBroker : IBrokerClient
             var openOrdersResult = await client.SpotApi.Trading.GetOpenOrdersAsync();
             if (!openOrdersResult.Success)
             {
-                _logger.LogError(
-                    "Failed to fetch open orders during reconciliation: {Error}",
-                    openOrdersResult.Error?.Message);
-                return trades;
+                if (RecordRateLimit(openOrdersResult.ResponseStatusCode,
+                    openOrdersResult.ResponseHeaders, openOrdersResult.Error?.Message,
+                    openOrdersResult.Error?.Code, out var retryAfter))
+                    throw new BinanceRateLimitedException(
+                        "Binance open order lookup was rate limited.", retryAfter);
+                throw new InvalidOperationException(
+                    $"Failed to fetch open orders during reconciliation: " +
+                    $"{openOrdersResult.Error?.Message ?? "unknown exchange error"}.");
             }
 
             foreach (var ocoOrder in botOcoOrders)
@@ -307,9 +364,14 @@ public class BinanceBroker : IBrokerClient
                 });
             }
         }
+        catch (BinanceRateLimitedException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to reconcile open positions from Binance");
+            throw;
         }
 
         return trades;
@@ -396,11 +458,29 @@ public class BinanceBroker : IBrokerClient
                     return listClientOrderId;
                 }
 
+                if (RecordRateLimit(result.ResponseStatusCode,
+                    result.ResponseHeaders, result.Error?.Message,
+                    result.Error?.Code, out var retryAfter))
+                {
+                    var statusCode = (int?)result.ResponseStatusCode ??
+                        (result.Error?.Code == 418 ? 418 : 429);
+                    if (statusCode == 418)
+                        throw new OcoPlacementOutcomeUnknownException(
+                            listClientOrderId,
+                            "Binance returned HTTP 418 during OCO placement; order outcome is unknown.");
+                    throw new OrderRejectedException(
+                        $"Binance rejected the OCO before processing it (HTTP 429); retry after {retryAfter}.");
+                }
+
                 placementError = new InvalidOperationException(
                     $"Binance rejected the OCO order: {result.Error?.Message}");
                 outcomeUnknown = result.Error?.Code is null or -1006 or -1007;
             }
             catch (OcoPlacementOutcomeUnknownException)
+            {
+                throw;
+            }
+            catch (OrderRejectedException)
             {
                 throw;
             }
@@ -442,6 +522,7 @@ public class BinanceBroker : IBrokerClient
     {
         try
         {
+            _backoffGate.EnsureOpen();
             var result = await client.SpotApi.Trading.GetOcoOrderAsync(
                 listClientOrderId: listClientOrderId);
             if (result.Success)
@@ -497,6 +578,10 @@ public class BinanceBroker : IBrokerClient
 
             foreach (var trade in openTrades)
             {
+                if (_backoffGate.IsClosed)
+                    break;
+                var importedUnverified =
+                    ExchangePositionImporter.IsImportedUnverified(trade);
                 if (trade.Notes?.Contains(
                     "OCO_REARM_PENDING:", StringComparison.Ordinal) == true)
                 {
@@ -518,10 +603,19 @@ public class BinanceBroker : IBrokerClient
                     }
                     else if (existingOco.Error?.Code == -2013)
                     {
-                        rearmRequests.Add((trade, rearmClientOrderId));
+                        if (!ExchangePositionImporter.TryQueueRearm(
+                                    trade, rearmClientOrderId, rearmRequests))
+                        {
+                            logger.LogWarning(
+                                "Skipping OCO rearm for imported trade #{Id} ({Symbol})",
+                                trade.Id, trade.Symbol);
+                        }
                     }
                     else
                     {
+                        RecordRateLimit(existingOco.ResponseStatusCode,
+                            existingOco.ResponseHeaders, existingOco.Error?.Message,
+                            existingOco.Error?.Code, out _);
                         logger.LogWarning(
                             "Could not check replacement OCO {ClientOrderId} for trade #{Id}: {Error}",
                             rearmClientOrderId, trade.Id, existingOco.Error?.Message);
@@ -538,6 +632,9 @@ public class BinanceBroker : IBrokerClient
                     listClientOrderId: ocoClientOrderId);
                 if (!ocoResult.Success)
                 {
+                    RecordRateLimit(ocoResult.ResponseStatusCode,
+                        ocoResult.ResponseHeaders, ocoResult.Error?.Message,
+                        ocoResult.Error?.Code, out _);
                     logger.LogWarning(
                         "Could not retrieve OCO for trade #{Id}: {Error}",
                         trade.Id, ocoResult.Error?.Message);
@@ -572,6 +669,9 @@ public class BinanceBroker : IBrokerClient
                     limit: 1000);
                 if (!fillsResult.Success)
                 {
+                    RecordRateLimit(fillsResult.ResponseStatusCode,
+                        fillsResult.ResponseHeaders, fillsResult.Error?.Message,
+                        fillsResult.Error?.Code, out _);
                     logger.LogWarning(
                         "Could not retrieve OCO fills for trade #{Id}: {Error}",
                         trade.Id, fillsResult.Error?.Message);
@@ -587,6 +687,17 @@ public class BinanceBroker : IBrokerClient
                 var executedQuantity = fills.Sum(fill => fill.Quantity);
                 if (executedQuantity <= 0)
                     continue;
+
+                var currentQuantity = trade.Quantity;
+                if (importedUnverified &&
+                    executedQuantity < currentQuantity)
+                {
+                    logger.LogWarning(
+                        "Leaving imported trade #{Id} ({Symbol}) unchanged after a partial OCO fill; " +
+                        "replacement protection will not be placed",
+                        trade.Id, trade.Symbol);
+                    continue;
+                }
 
                 var quoteValue = fills.Sum(fill => fill.QuoteQuantity);
                 if (quoteValue <= 0)
@@ -607,7 +718,6 @@ public class BinanceBroker : IBrokerClient
                 }
                 var closedAt = fills.Max(fill => fill.Timestamp);
 
-                var currentQuantity = trade.Quantity;
                 if (executedQuantity > currentQuantity)
                 {
                     logger.LogError(
@@ -677,10 +787,19 @@ public class BinanceBroker : IBrokerClient
                     trade.TotalValue = currentCostBasis - allocatedCost;
                     var replacementClientOrderId =
                         $"{BotOcoClientOrderIdPrefix}{Guid.NewGuid():N}";
-                    trade.OcoListId = replacementClientOrderId;
-                    trade.Notes = SetNoteValue(
-                        trade.Notes, "OCO_REARM_PENDING", "1");
-                    rearmRequests.Add((trade, replacementClientOrderId));
+                    if (!ExchangePositionImporter.TryQueueRearm(
+                            trade, replacementClientOrderId, rearmRequests))
+                    {
+                        logger.LogWarning(
+                            "Skipping OCO rearm for imported trade #{Id} ({Symbol}) after partial fill",
+                            trade.Id, trade.Symbol);
+                    }
+                    else
+                    {
+                        trade.OcoListId = replacementClientOrderId;
+                        trade.Notes = SetNoteValue(
+                            trade.Notes, "OCO_REARM_PENDING", "1");
+                    }
                 }
 
                 var portfolio = await db.Portfolio.FirstOrDefaultAsync();
@@ -688,16 +807,19 @@ public class BinanceBroker : IBrokerClient
                 {
                     portfolio.CurrentBalance += quoteValue - quoteExitFee;
                     portfolio.RealizedPnL += partialProfitLoss;
-                    if (isClosed)
+                    if (isClosed && !importedUnverified)
                         portfolio.TotalTrades++;
-                    if (isClosed && trade.ProfitLoss > 0)
+                    if (isClosed && !importedUnverified &&
+                        trade.ProfitLoss > 0)
                         portfolio.WinningTrades++;
-                    else if (isClosed && trade.ProfitLoss < 0)
+                    else if (isClosed && !importedUnverified &&
+                        trade.ProfitLoss < 0)
                         portfolio.LosingTrades++;
                     portfolio.LastUpdated = DateTime.UtcNow;
                 }
 
-                if (!string.IsNullOrEmpty(trade.Strategy))
+                if (!importedUnverified &&
+                    !string.IsNullOrEmpty(trade.Strategy))
                 {
                     var strategy = await db.Strategies.FirstOrDefaultAsync(
                         item => item.Name == trade.Strategy);
@@ -737,6 +859,14 @@ public class BinanceBroker : IBrokerClient
 
         foreach (var (trade, clientOrderId) in rearmRequests)
         {
+            if (!ExchangePositionImporter.ShouldRearm(trade))
+            {
+                logger.LogWarning(
+                    "Skipping OCO rearm for imported trade #{Id} ({Symbol})",
+                    trade.Id, trade.Symbol);
+                continue;
+            }
+
             if (trade.StopLoss is not > 0 || trade.TakeProfit is not > 0)
             {
                 logger.LogCritical(
@@ -808,6 +938,13 @@ public class BinanceBroker : IBrokerClient
                         OcoCancellationStatus.Cancelled);
                 }
 
+                if (RecordRateLimit(result.ResponseStatusCode,
+                    result.ResponseHeaders, result.Error?.Message,
+                    result.Error?.Code, out var retryAfter))
+                    return new OcoCancellationResult(
+                        OcoCancellationStatus.FailedOrUnknown,
+                        $"Binance rate limited OCO cancellation; retry after {retryAfter}.");
+
                 return await ClassifyFailedOcoCancellationAsync(
                     client,
                     listClientOrderId,
@@ -823,6 +960,12 @@ public class BinanceBroker : IBrokerClient
                     $"Cancel request outcome is unknown: {exception.Message}");
             }
         }
+        catch (BinanceRateLimitedException exception)
+        {
+            return new OcoCancellationResult(
+                OcoCancellationStatus.FailedOrUnknown,
+                $"Binance cancellation was skipped during backoff: {exception.Message}");
+        }
         finally
         {
             _rateLimiter.Release();
@@ -834,6 +977,7 @@ public class BinanceBroker : IBrokerClient
     {
         try
         {
+            _backoffGate.EnsureOpen();
             var status = await client.SpotApi.Trading.GetOcoOrderAsync(
                 listClientOrderId: listClientOrderId);
             if (status.Success &&
@@ -849,6 +993,9 @@ public class BinanceBroker : IBrokerClient
 
             if (!status.Success)
             {
+                RecordRateLimit(status.ResponseStatusCode,
+                    status.ResponseHeaders, status.Error?.Message,
+                    status.Error?.Code, out _);
                 reason +=
                     $" OCO status could not be verified: {status.Error?.Message ?? "unknown exchange error"}";
             }
@@ -956,6 +1103,7 @@ public class BinanceBroker : IBrokerClient
             using var client = CreateClient();
 
             // Binance.Net v8.6.0 order is: symbol, side, type.
+            _backoffGate.EnsureOpen();
             var result = await client.SpotApi.Trading.PlaceOrderAsync(
                 symbol,
                 orderSide,
@@ -963,24 +1111,21 @@ public class BinanceBroker : IBrokerClient
                 quantity: quantity,
                 newClientOrderId: clientOrderId,
                 orderResponseType: OrderResponseType.Full);
-            var rateLimitRetries = 0;
-            while (!result.Success &&
-                   (result.Error?.Code == -1003 || result.Error?.Code == 418) &&
-                   rateLimitRetries < 1)
-            {
-                rateLimitRetries++;
-                await HandleRateLimitAsync(result.Error);
-                result = await client.SpotApi.Trading.PlaceOrderAsync(
-                    symbol,
-                    orderSide,
-                    SpotOrderType.Market,
-                    quantity: quantity,
-                    newClientOrderId: clientOrderId,
-                    orderResponseType: OrderResponseType.Full);
-            }
-
             if (!result.Success)
             {
+                if (RecordRateLimit(result.ResponseStatusCode,
+                    result.ResponseHeaders, result.Error?.Message,
+                    result.Error?.Code, out var retryAfter))
+                {
+                    var statusCode = (int?)result.ResponseStatusCode ??
+                        (result.Error?.Code == 418 ? 418 : 429);
+                    var rateLimitMessage = $"Binance rate limited the market order (HTTP {statusCode}).";
+                    if (statusCode == 418)
+                        throw new OrderOutcomeUnknownException(
+                            $"{rateLimitMessage} The request may have reached Binance; outcome is unknown.");
+                    throw new OrderRejectedException(
+                        $"{rateLimitMessage} Rejected before processing; retry after {retryAfter}.");
+                }
                 _logger.LogWarning(
                     "Binance market order for {Symbol} failed: {Error}",
                     symbol,
@@ -995,6 +1140,8 @@ public class BinanceBroker : IBrokerClient
 
                 throw new OrderRejectedException(message);
             }
+
+            _backoffGate.RecordSuccess();
 
             var orderId = result.Data.Id.ToString();
 
@@ -1014,6 +1161,11 @@ public class BinanceBroker : IBrokerClient
                 result.Data.AverageFillPrice ?? currentPrice,
                 totalFee,
                 feeAsset);
+        }
+        catch (BinanceRateLimitedException ex)
+        {
+            throw new OrderRejectedException(
+                $"Market order was not sent because Binance backoff is active: {ex.Message}", ex);
         }
         catch (Exception ex) when (ex is not OrderRejectedException &&
                                    ex is not OrderOutcomeUnknownException)
@@ -1092,6 +1244,18 @@ public class BinanceBroker : IBrokerClient
 
             if (!result.Success)
             {
+                if (RecordRateLimit(result.ResponseStatusCode,
+                    result.ResponseHeaders, result.Error?.Message,
+                    result.Error?.Code, out var retryAfter))
+                {
+                    var statusCode = (int?)result.ResponseStatusCode ??
+                        (result.Error?.Code == 418 ? 418 : 429);
+                    if (statusCode == 418)
+                        throw new OrderOutcomeUnknownException(
+                            "Binance returned HTTP 418 during limit order placement; outcome is unknown.");
+                    throw new OrderRejectedException(
+                        $"Binance rejected the limit order with HTTP 429; retry after {retryAfter}.");
+                }
                 _logger.LogWarning(
                     "Binance limit order for {Symbol} was rejected: {Error}",
                     symbol,
@@ -1157,6 +1321,7 @@ public class BinanceBroker : IBrokerClient
                 return new List<MarketData>();
             }
 
+            _backoffGate.RecordSuccess();
             return result.Data.Select(k => new MarketData
             {
                 Symbol = symbol,
@@ -1210,6 +1375,9 @@ public class BinanceBroker : IBrokerClient
 
             if (!result.Success)
             {
+                RecordRateLimit(result.ResponseStatusCode,
+                    result.ResponseHeaders, result.Error?.Message,
+                    result.Error?.Code, out _);
                 _logger.LogWarning(
                     "Failed to cancel Binance order {OrderId} for {Symbol}: {Error}",
                     orderId,
@@ -1222,6 +1390,10 @@ public class BinanceBroker : IBrokerClient
             _orderSymbols.TryRemove(orderId, out _);
 
             return true;
+        }
+        catch (BinanceRateLimitedException)
+        {
+            return false;
         }
         catch (Exception ex)
         {
@@ -1258,10 +1430,16 @@ public class BinanceBroker : IBrokerClient
 
             if (!result.Success)
             {
+                if (RecordRateLimit(result.ResponseStatusCode,
+                    result.ResponseHeaders, result.Error?.Message,
+                    result.Error?.Code, out var retryAfter))
+                    throw new BinanceRateLimitedException(
+                        $"Binance order-status lookup was rate limited for {orderId}.", retryAfter);
                 throw new InvalidOperationException(
                     $"Binance could not retrieve order {orderId}: {result.Error?.Message}");
             }
 
+            _backoffGate.RecordSuccess();
             return result.Data;
         }
         catch (Exception ex)
@@ -1286,6 +1464,11 @@ public class BinanceBroker : IBrokerClient
                 symbol, origClientOrderId: clientOrderId);
             if (!result.Success)
             {
+                if (RecordRateLimit(result.ResponseStatusCode,
+                    result.ResponseHeaders, result.Error?.Message,
+                    result.Error?.Code, out var retryAfter))
+                    throw new BinanceRateLimitedException(
+                        $"Binance order lookup was rate limited for {clientOrderId}.", retryAfter);
                 if (result.Error?.Code == -2013)
                     return null;
 
@@ -1293,6 +1476,8 @@ public class BinanceBroker : IBrokerClient
                     $"Binance could not retrieve order {clientOrderId}: " +
                     $"{result.Error?.Message}");
             }
+
+            _backoffGate.RecordSuccess();
 
             if (result.Data.Status != OrderStatus.Filled)
             {
@@ -1308,6 +1493,11 @@ public class BinanceBroker : IBrokerClient
                 limit: 1000);
             if (!fillsResult.Success)
             {
+                if (RecordRateLimit(fillsResult.ResponseStatusCode,
+                    fillsResult.ResponseHeaders, fillsResult.Error?.Message,
+                    fillsResult.Error?.Code, out var retryAfter))
+                    throw new BinanceRateLimitedException(
+                        $"Binance fill lookup was rate limited for {clientOrderId}.", retryAfter);
                 throw new InvalidOperationException(
                     $"Binance could not retrieve fills for order {clientOrderId}: " +
                     $"{fillsResult.Error?.Message}");
@@ -1432,16 +1622,20 @@ public class BinanceBroker : IBrokerClient
             .Trim(' ', '|');
     }
 
-    private async Task HandleRateLimitAsync(
-        CryptoExchange.Net.Objects.Error? error)
+    private bool RecordRateLimit(
+        HttpStatusCode? statusCode,
+        IEnumerable<KeyValuePair<string, IEnumerable<string>>>? headers,
+        string? message,
+        int? errorCode,
+        out TimeSpan retryAfter)
     {
-        if (error is null || (error.Code != -1003 && error.Code != 418))
-            return;
-
-        _logger.LogCritical(
-            "Binance rate limit hit with code {Code}; backing off before retry",
-            error.Code);
-        await Task.Delay(TimeSpan.FromSeconds(2));
+        var rateLimited = _backoffGate.RecordRateLimit(
+            statusCode, headers, message, out retryAfter, errorCode);
+        if (rateLimited)
+            _logger.LogCritical(
+                "Binance rate limit hit (HTTP {StatusCode}); requests paused for {RetryAfter}",
+                (int?)statusCode, retryAfter);
+        return rateLimited;
     }
 
     private void EnsureLiveOrdersAreEnabled()
@@ -1452,5 +1646,189 @@ public class BinanceBroker : IBrokerClient
                 "Live Binance orders are disabled. " +
                 "Set TradingBot:Binance:EnableLiveOrders to true only after explicit review.");
         }
+    }
+}
+
+internal enum PriceStatus
+{
+    Ok,
+    RateLimited,
+    Failed,
+    InvalidPayload
+}
+
+internal sealed record PriceResult(
+    PriceStatus Status, decimal Price, TimeSpan? RetryAfter = null,
+    string? Error = null)
+{
+    internal static PriceResult Ok(decimal price) =>
+        price > 0
+            ? new PriceResult(PriceStatus.Ok, price)
+            : new PriceResult(PriceStatus.InvalidPayload, 0m,
+                Error: "Price must be positive.");
+
+    internal static PriceResult RateLimited(TimeSpan retryAfter) =>
+        new(PriceStatus.RateLimited, 0m, retryAfter);
+
+    internal decimal GetPriceOrThrow(string symbol) => Status switch
+    {
+        PriceStatus.Ok when Price > 0 => Price,
+        PriceStatus.RateLimited => throw new BinanceRateLimitedException(
+            $"Binance rate limited the price request for {symbol}.",
+            RetryAfter ?? TimeSpan.Zero),
+        _ => throw new InvalidOperationException(
+            $"Could not retrieve a valid price for {symbol}: {Error ?? Status.ToString()}.")
+    };
+}
+
+internal sealed class BinanceRateLimitedException : Exception
+{
+    public BinanceRateLimitedException(string message, TimeSpan retryAfter)
+        : base(message) => RetryAfter = retryAfter;
+
+    public TimeSpan RetryAfter { get; }
+}
+
+/// <summary>A process-wide Binance REST backoff shared by the broker and price feed.</summary>
+internal sealed class BinanceBackoffGate
+{
+    private readonly object _sync = new();
+    private readonly TimeProvider _timeProvider;
+    private DateTimeOffset _blockedUntil;
+    private int _consecutive429;
+    private int _consecutive418;
+    private long _periodId;
+
+    internal static BinanceBackoffGate Shared { get; } = new(TimeProvider.System);
+
+    internal BinanceBackoffGate(TimeProvider? timeProvider = null) =>
+        _timeProvider = timeProvider ?? TimeProvider.System;
+
+    internal long PeriodId
+    {
+        get { lock (_sync) return _periodId; }
+    }
+
+    internal bool IsClosed => TryGetRetryAfter(out _);
+
+    internal bool TryGetRetryAfter(out TimeSpan retryAfter)
+    {
+        lock (_sync)
+        {
+            retryAfter = _blockedUntil - _timeProvider.GetUtcNow();
+            if (retryAfter <= TimeSpan.Zero)
+            {
+                retryAfter = TimeSpan.Zero;
+                _blockedUntil = default;
+                return false;
+            }
+            return true;
+        }
+    }
+
+    internal void EnsureOpen()
+    {
+        if (TryGetRetryAfter(out var retryAfter))
+            throw new BinanceRateLimitedException(
+                "Binance REST backoff is active.", retryAfter);
+    }
+
+    internal bool RecordRateLimit(
+        HttpStatusCode? statusCode,
+        IEnumerable<KeyValuePair<string, IEnumerable<string>>>? headers,
+        string? errorMessage,
+        out TimeSpan retryAfter,
+        int? errorCode = null)
+    {
+        var status = (int?)statusCode ?? (errorCode == 418 ? 418 :
+            errorCode == -1003 ? 429 : null);
+        if (status is not (418 or 429))
+        {
+            retryAfter = TimeSpan.Zero;
+            return false;
+        }
+
+        lock (_sync)
+        {
+            var now = _timeProvider.GetUtcNow();
+            var headerDelay = ParseRetryAfter(headers, now);
+            if (status == 418)
+            {
+                _consecutive418++;
+                retryAfter = headerDelay ?? ParseBanEnd(errorMessage, now) ??
+                    ExponentialBackoff(TimeSpan.FromMinutes(2), _consecutive418,
+                        TimeSpan.FromMinutes(30));
+            }
+            else
+            {
+                _consecutive429++;
+                retryAfter = headerDelay ?? ExponentialBackoff(
+                    TimeSpan.FromSeconds(5), _consecutive429,
+                    TimeSpan.FromMinutes(5));
+            }
+
+            if (retryAfter < TimeSpan.Zero)
+                retryAfter = TimeSpan.Zero;
+            var nextBlockedUntil = now + retryAfter;
+            if (nextBlockedUntil > _blockedUntil)
+            {
+                _blockedUntil = nextBlockedUntil;
+                _periodId++;
+            }
+            retryAfter = _blockedUntil - now;
+            return true;
+        }
+    }
+
+    internal void RecordSuccess()
+    {
+        lock (_sync)
+        {
+            if (_blockedUntil <= _timeProvider.GetUtcNow())
+            {
+                _blockedUntil = default;
+                _consecutive429 = 0;
+                _consecutive418 = 0;
+            }
+        }
+    }
+
+    private static TimeSpan ExponentialBackoff(
+        TimeSpan initial, int attempt, TimeSpan cap)
+    {
+        var multiplier = Math.Pow(2, Math.Clamp(attempt - 1, 0, 30));
+        return TimeSpan.FromMilliseconds(Math.Min(
+            cap.TotalMilliseconds, initial.TotalMilliseconds * multiplier));
+    }
+
+    private static TimeSpan? ParseRetryAfter(
+        IEnumerable<KeyValuePair<string, IEnumerable<string>>>? headers,
+        DateTimeOffset now)
+    {
+        var value = headers?.FirstOrDefault(header =>
+            header.Key.Equals("Retry-After", StringComparison.OrdinalIgnoreCase))
+            .Value?.FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        if (double.TryParse(value, NumberStyles.Float,
+                CultureInfo.InvariantCulture, out var seconds))
+            return TimeSpan.FromSeconds(Math.Max(0, seconds));
+        if (DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal, out var retryAt))
+            return retryAt - now;
+        return null;
+    }
+
+    private static TimeSpan? ParseBanEnd(string? message, DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return null;
+        var match = System.Text.RegularExpressions.Regex.Match(
+            message, @"banned until\s+(\d{13})",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!match.Success || !long.TryParse(match.Groups[1].Value, out var milliseconds))
+            return null;
+        try { return DateTimeOffset.FromUnixTimeMilliseconds(milliseconds) - now; }
+        catch (ArgumentOutOfRangeException) { return null; }
     }
 }
