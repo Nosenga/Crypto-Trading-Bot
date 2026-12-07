@@ -468,6 +468,7 @@ public sealed class PendingTradeTests
             TotalValue = 100m,
             Status = TradeStatus.Closed,
             Strategy = strategy.Name,
+            StrategyId = strategy.Id,
             ExecutedAt = DateTime.UtcNow,
             ClosedAt = DateTime.UtcNow
         });

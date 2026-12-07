@@ -121,20 +121,45 @@ namespace TradingBot.Services
                     _ => strategy.Status
                 };
 
-                if (strategy.Status == targetStatus)
+                if (strategy.PausedBy == StrategyPauseSource.Manual)
+                    continue;
+
+                var shouldPause =
+                    strategy.Status == StrategyStatus.Active &&
+                    targetStatus == StrategyStatus.Paused;
+                var shouldResume =
+                    strategy.Status == StrategyStatus.Paused &&
+                    strategy.PausedBy == StrategyPauseSource.Regime &&
+                    targetStatus == StrategyStatus.Active;
+                if (!shouldPause && !shouldResume)
                     continue;
 
                 strategy.Status = targetStatus;
-                changed = true;
+                strategy.PausedBy = shouldPause
+                    ? StrategyPauseSource.Regime
+                    : StrategyPauseSource.None;
+
+                try
+                {
+                    await context.SaveChangesAsync(cancellationToken);
+                    changed = true;
+                }
+                catch (DbUpdateConcurrencyException exception)
+                {
+                    context.Entry(strategy).State = EntityState.Detached;
+                    _logger.LogWarning(
+                        exception,
+                        "Strategy #{StrategyId} changed concurrently; skipping its regime update.",
+                        strategy.Id);
+                }
             }
 
-            if (!changed)
-                return;
-
-            await context.SaveChangesAsync(cancellationToken);
-            _logger.LogWarning(
-                "[REGIME SHIFT] Market is now {Regime}. Auto-switching strategies.",
-                regime);
+            if (changed)
+            {
+                _logger.LogWarning(
+                    "[REGIME SHIFT] Market is now {Regime}. Auto-switching strategies.",
+                    regime);
+            }
         }
     }
 }

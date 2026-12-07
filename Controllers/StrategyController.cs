@@ -61,9 +61,16 @@ namespace TradingBot.Controllers
             var strategy = await _context.Strategies.FindAsync(id);
             if (strategy == null) return NotFound();
 
-            strategy.Status = strategy.Status == StrategyStatus.Active
-                ? StrategyStatus.Paused
-                : StrategyStatus.Active;
+            if (strategy.Status == StrategyStatus.Active)
+            {
+                strategy.Status = StrategyStatus.Paused;
+                strategy.PausedBy = StrategyPauseSource.Manual;
+            }
+            else
+            {
+                strategy.Status = StrategyStatus.Active;
+                strategy.PausedBy = StrategyPauseSource.None;
+            }
 
             await _context.SaveChangesAsync();
             return RedirectToAction(nameof(Index));

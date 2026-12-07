@@ -32,6 +32,12 @@ namespace TradingBot.Data
                 .HasIndex(t => new { t.Symbol, t.Status });
 
             modelBuilder.Entity<Trade>()
+                .HasOne<Strategy>()
+                .WithMany()
+                .HasForeignKey(trade => trade.StrategyId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<Trade>()
                 .HasIndex(t => new { t.Strategy, t.Symbol })
                 .HasFilter("\"Status\" = 1")
                 .IsUnique();
@@ -40,6 +46,11 @@ namespace TradingBot.Data
             // refreshed by this context whenever a portfolio row is written.
             modelBuilder.Entity<Portfolio>()
                 .Property(portfolio => portfolio.RowVersion)
+                .IsConcurrencyToken()
+                .ValueGeneratedNever();
+
+            modelBuilder.Entity<Strategy>()
+                .Property(strategy => strategy.RowVersion)
                 .IsConcurrencyToken()
                 .ValueGeneratedNever();
 
@@ -170,7 +181,7 @@ namespace TradingBot.Data
 
         public override int SaveChanges(bool acceptAllChangesOnSuccess)
         {
-            RefreshPortfolioRowVersions();
+            RefreshConcurrencyTokens();
             return base.SaveChanges(acceptAllChangesOnSuccess);
         }
 
@@ -178,12 +189,12 @@ namespace TradingBot.Data
             bool acceptAllChangesOnSuccess,
             CancellationToken cancellationToken = default)
         {
-            RefreshPortfolioRowVersions();
+            RefreshConcurrencyTokens();
             return base.SaveChangesAsync(
                 acceptAllChangesOnSuccess, cancellationToken);
         }
 
-        private void RefreshPortfolioRowVersions()
+        private void RefreshConcurrencyTokens()
         {
             foreach (var entry in ChangeTracker.Entries<Portfolio>())
             {
@@ -196,6 +207,19 @@ namespace TradingBot.Data
                 entry.Entity.RowVersion = RandomNumberGenerator.GetBytes(16);
                 if (entry.State == EntityState.Modified)
                     entry.Property(portfolio => portfolio.RowVersion).IsModified = true;
+            }
+
+            foreach (var entry in ChangeTracker.Entries<Strategy>())
+            {
+                if (entry.State != EntityState.Added &&
+                    entry.State != EntityState.Modified)
+                {
+                    continue;
+                }
+
+                entry.Entity.RowVersion = RandomNumberGenerator.GetBytes(16);
+                if (entry.State == EntityState.Modified)
+                    entry.Property(strategy => strategy.RowVersion).IsModified = true;
             }
         }
     }

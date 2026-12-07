@@ -418,8 +418,15 @@ namespace Trading_Bot_Website.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("PausedBy")
+                        .HasColumnType("INTEGER");
+
                     b.Property<decimal>("RiskPerTradePercent")
                         .HasColumnType("decimal(18,2)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("BLOB");
 
                     b.Property<int>("Status")
                         .HasColumnType("INTEGER");
@@ -462,6 +469,7 @@ namespace Trading_Bot_Website.Migrations
                             MaxPositionSize = 10000m,
                             Name = "MA Crossover 20/50",
                             Parameters = "{\"ShortPeriod\":20,\"LongPeriod\":50}",
+                            PausedBy = 0,
                             RiskPerTradePercent = 1m,
                             Status = 0,
                             StopLossPercent = 2m,
@@ -482,6 +490,7 @@ namespace Trading_Bot_Website.Migrations
                             MaxPositionSize = 10000m,
                             Name = "RSI Overbought/Oversold",
                             Parameters = "{\"OversoldLevel\":30,\"OverboughtLevel\":70,\"Period\":14}",
+                            PausedBy = 0,
                             RiskPerTradePercent = 1.0m,
                             Status = 0,
                             StopLossPercent = 3m,
@@ -502,6 +511,7 @@ namespace Trading_Bot_Website.Migrations
                             MaxPositionSize = 10000m,
                             Name = "MACD Crossover",
                             Parameters = "{\"FastPeriod\":12,\"SlowPeriod\":26,\"SignalPeriod\":9}",
+                            PausedBy = 0,
                             RiskPerTradePercent = 1.0m,
                             Status = 0,
                             StopLossPercent = 2.5m,
@@ -522,6 +532,7 @@ namespace Trading_Bot_Website.Migrations
                             MaxPositionSize = 10000m,
                             Name = "Bollinger Reversion",
                             Parameters = "{}",
+                            PausedBy = 0,
                             RiskPerTradePercent = 1m,
                             Status = 0,
                             StopLossPercent = 2m,
@@ -542,6 +553,7 @@ namespace Trading_Bot_Website.Migrations
                             MaxPositionSize = 10000m,
                             Name = "Confluence Swing",
                             Parameters = "{}",
+                            PausedBy = 0,
                             RiskPerTradePercent = 1m,
                             Status = 0,
                             StopLossPercent = 2.5m,
@@ -562,6 +574,7 @@ namespace Trading_Bot_Website.Migrations
                             MaxPositionSize = 10000m,
                             Name = "Volume Breakout",
                             Parameters = "{}",
+                            PausedBy = 0,
                             RiskPerTradePercent = 1m,
                             Status = 0,
                             StopLossPercent = 3m,
@@ -582,6 +595,7 @@ namespace Trading_Bot_Website.Migrations
                             MaxPositionSize = 10000m,
                             Name = "Micro-Target Scalper",
                             Parameters = "{}",
+                            PausedBy = 0,
                             RiskPerTradePercent = 1m,
                             Status = 0,
                             StopLossPercent = 2m,
@@ -651,6 +665,9 @@ namespace Trading_Bot_Website.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("StrategyId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Symbol")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -667,6 +684,8 @@ namespace Trading_Bot_Website.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("StrategyId");
+
                     b.HasIndex("Strategy", "Symbol")
                         .IsUnique()
                         .HasFilter("\"Status\" = 1");
@@ -674,6 +693,14 @@ namespace Trading_Bot_Website.Migrations
                     b.HasIndex("Symbol", "Status");
 
                     b.ToTable("Trades");
+                });
+
+            modelBuilder.Entity("TradingBot.Models.Trade", b =>
+                {
+                    b.HasOne("TradingBot.Models.Strategy", null)
+                        .WithMany()
+                        .HasForeignKey("StrategyId")
+                        .OnDelete(DeleteBehavior.SetNull);
                 });
 #pragma warning restore 612, 618
         }

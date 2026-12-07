@@ -42,6 +42,7 @@ namespace TradingBot.Services
             decimal? takeProfit = null, double confidence = 80,
             string? signalSource = null, decimal? signalPrice = null)
         {
+            // Hold the lock through the MicroTarget cap check and pending-row save.
             await _tradeLock.WaitAsync();
             try
             {
@@ -144,18 +145,23 @@ namespace TradingBot.Services
             }
 
             var isMicroTargetTrade = IsMicroTargetSignalSource(signalSource);
-            Strategy? microTargetStrategy = null;
+            Strategy? tradeStrategy = null;
             if (isMicroTargetTrade)
             {
-                microTargetStrategy = await _context.Strategies
+                tradeStrategy = await _context.Strategies
                     .FirstOrDefaultAsync(item =>
                         item.Type == StrategyType.MicroTarget &&
                         item.Name == strategy);
-                if (microTargetStrategy is null)
+                if (tradeStrategy is null)
                 {
                     throw new InvalidOperationException(
                         $"MicroTarget strategy '{strategy}' was not found.");
                 }
+            }
+            else if (strategy is not null)
+            {
+                tradeStrategy = await _context.Strategies
+                    .FirstOrDefaultAsync(item => item.Name == strategy);
             }
 
             // Kill switch blocks all order paths, including manual trades.
@@ -172,6 +178,19 @@ namespace TradingBot.Services
             if (type == TradeType.Sell)
                 throw new InvalidOperationException(
                     "Sell is exit-only (long-only spot). Use CloseTradeAsync to exit a long.");
+
+            if (isMicroTargetTrade && tradeStrategy is not null)
+            {
+                var maxDailyTrades = _configuration.GetValue<int>(
+                    "TradingBot:MicroTargetMode:MaxDailyTrades", 5);
+                var tradeCount = await CountRecentMicroTargetTradesAsync(
+                    tradeStrategy.Id, DateTime.UtcNow);
+                if (tradeCount >= maxDailyTrades)
+                {
+                    throw new InvalidOperationException(
+                        $"MicroTarget daily trade cap ({maxDailyTrades}) reached for strategy '{tradeStrategy.Name}'.");
+                }
+            }
 
             await UpdatePortfolioAsync();
             if (_safety.IsKillSwitchActive)
@@ -277,6 +296,7 @@ namespace TradingBot.Services
                 ExecutedAt = DateTime.UtcNow,
                 Confidence = confidence,
                 SignalSource = signalSource,
+                StrategyId = tradeStrategy?.Id,
                 Notes = isShadowTrade
                     ? ShadowModeTradeMarker
                     : $"CLIENT:{clientOrderId}"
@@ -370,7 +390,7 @@ namespace TradingBot.Services
             {
                 takeProfit = MicroTargetExitPrice(
                     trade.EntryPrice,
-                    microTargetStrategy!.TakeProfitPercent,
+                    tradeStrategy!.TakeProfitPercent,
                     FeeRate);
                 decimal? normalizedStopPrice = stopLoss;
                 if (stopLoss is > 0)
@@ -1039,11 +1059,15 @@ namespace TradingBot.Services
             var maxOpenPositions = _configuration
                 .GetValue<int>("TradingBot:MaxOpenPositions", 10);
 
-            var activeStrategies = await _context.Strategies
-                .Where(s => s.Status == StrategyStatus.Active)
+            var strategiesToProcess = await _context.Strategies
+                .Where(strategy =>
+                    strategy.Status == StrategyStatus.Active ||
+                    _context.Trades.Any(trade =>
+                        trade.StrategyId == strategy.Id &&
+                        trade.Status == TradeStatus.Executed))
                 .ToListAsync();
 
-            if (!activeStrategies.Any()) return 0;
+            if (!strategiesToProcess.Any()) return 0;
 
             var allowedSymbols = _configuration
                 .GetSection("TradingBot:AllowedSymbols")
@@ -1065,18 +1089,22 @@ namespace TradingBot.Services
             // Get the portfolio ONCE before the loops so we can use it for both BUY and SELL
             var portfolio = await GetPortfolioAsync();
 
-            foreach (var strategy in activeStrategies)
+            foreach (var strategy in strategiesToProcess)
             {
-                if (strategy.Type == StrategyType.MicroTarget)
+                var isStrategyActive = await _context.Strategies
+                    .Where(item => item.Id == strategy.Id)
+                    .Select(item => item.Status == StrategyStatus.Active)
+                    .SingleAsync();
+
+                if (isStrategyActive &&
+                    strategy.Type == StrategyType.MicroTarget)
                 {
                     if (!_configuration.GetValue<bool>(
                             "TradingBot:MicroTargetMode:Enabled"))
                         continue;
 
-                    var startOfDayUtc = DateTime.UtcNow.Date;
-                    var dailyTrades = await _context.Trades.CountAsync(trade =>
-                        trade.Strategy == strategy.Name &&
-                        trade.ExecutedAt >= startOfDayUtc);
+                    var dailyTrades = await CountRecentMicroTargetTradesAsync(
+                        strategy.Id, DateTime.UtcNow);
                     var maxDailyTrades = _configuration.GetValue<int>(
                         "TradingBot:MicroTargetMode:MaxDailyTrades", 5);
                     if (dailyTrades >= maxDailyTrades)
@@ -1098,12 +1126,18 @@ namespace TradingBot.Services
                 foreach (var signal in latestPerSymbol)
                 {
                     var openTrade = await _context.Trades.FirstOrDefaultAsync(t =>
-                        t.Strategy == strategy.Name &&
+                        t.StrategyId == strategy.Id &&
                         t.Symbol == signal.Symbol &&
                         t.Status == TradeStatus.Executed);
 
                     var isBuySignal = signal.Type == SignalType.Buy || signal.Type == SignalType.StrongBuy;
                     var isSellSignal = signal.Type == SignalType.Sell || signal.Type == SignalType.StrongSell;
+
+                    if (!isStrategyActive && !isSellSignal)
+                    {
+                        signal.IsExecuted = true;
+                        continue;
+                    }
 
                     // Skip duplicate buys, but allow sell signals to reach the exit path.
                     if (openTrade != null && isBuySignal)
@@ -1165,6 +1199,17 @@ namespace TradingBot.Services
 
                         try
                         {
+                            var remainsActive = await _context.Strategies
+                                .Where(item => item.Id == strategy.Id)
+                                .Select(item =>
+                                    item.Status == StrategyStatus.Active)
+                                .SingleAsync();
+                            if (!remainsActive)
+                            {
+                                signal.IsExecuted = true;
+                                continue;
+                            }
+
                             await ExecuteTradeAsync(
                                 signal.Symbol, TradeType.Buy, quantity,
                                 strategy.Name, stopLossPrice, takeProfitPrice,
@@ -1228,6 +1273,21 @@ namespace TradingBot.Services
 
         private static bool IsMicroTargetTrade(Trade trade) =>
             IsMicroTargetSignalSource(trade.SignalSource);
+
+        private Task<int> CountRecentMicroTargetTradesAsync(
+            int strategyId, DateTime now)
+        {
+            var windowStart = now.AddHours(-24);
+            return _context.Trades.CountAsync(trade =>
+                trade.StrategyId == strategyId &&
+                (trade.Status == TradeStatus.Pending ||
+                 trade.Status == TradeStatus.Executed ||
+                 trade.Status == TradeStatus.Closed ||
+                 trade.Status == TradeStatus.StopLossHit ||
+                 trade.Status == TradeStatus.TakeProfitHit) &&
+                (trade.ExecutedAt ?? trade.CreatedAt) >= windowStart &&
+                (trade.ExecutedAt ?? trade.CreatedAt) <= now);
+        }
 
         public async Task<Dictionary<string, object>> GetDashboardStatsAsync()
         {

@@ -71,6 +71,8 @@ namespace TradingBot.Models
         [StringLength(100)]
         public string? Strategy { get; set; }
 
+        public int? StrategyId { get; set; }
+
         [StringLength(500)]
         public string? Notes { get; set; }
 

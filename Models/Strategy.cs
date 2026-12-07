@@ -27,6 +27,13 @@ namespace TradingBot.Models
         Stopped
     }
 
+    public enum StrategyPauseSource
+    {
+        None,
+        Manual,
+        Regime
+    }
+
     public class Strategy
     {
         [Key]
@@ -41,6 +48,10 @@ namespace TradingBot.Models
 
         public StrategyType Type { get; set; }
         public StrategyStatus Status { get; set; } = StrategyStatus.Active;
+        public StrategyPauseSource PausedBy { get; set; } = StrategyPauseSource.None;
+
+        [Timestamp]
+        public byte[]? RowVersion { get; set; }
 
         [StringLength(20)]
         public string Symbol { get; set; } = "BTCUSDT";
