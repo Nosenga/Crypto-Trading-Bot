@@ -245,9 +245,11 @@ namespace TradingBot.Services
             return Task.FromResult(true);
         }
 
-        public Task<bool> CancelOcoAsync(string symbol, string listClientOrderId)
+        public Task<OcoCancellationResult> CancelOcoAsync(
+            string symbol, string listClientOrderId)
         {
-            return Task.FromResult(true);
+            return Task.FromResult(new OcoCancellationResult(
+                OcoCancellationStatus.Cancelled));
         }
 
         public Task<object> GetOrderStatusAsync(string orderId)

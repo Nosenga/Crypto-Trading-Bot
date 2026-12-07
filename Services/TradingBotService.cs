@@ -11,6 +11,14 @@ namespace TradingBot.Services
     {
         private const string ShadowModeTradeMarker = "SHADOW_MODE";
         private static readonly SemaphoreSlim _tradeLock = new(1, 1);
+        private readonly record struct CloseTradeResult(
+            Trade? Trade, bool ReconciledFromOco);
+
+        private sealed class OcoCloseAbortedException : InvalidOperationException
+        {
+            public OcoCloseAbortedException(string message, Exception? inner = null)
+                : base(message, inner) { }
+        }
 
         private readonly AppDbContext _context;
         private readonly IMarketDataService _marketDataService;
@@ -106,6 +114,39 @@ namespace TradingBot.Services
                        out var value)
                 ? value
                 : defaultValue;
+        }
+
+        private async Task RecordOcoCancelRetryAsync(
+            Trade trade, string reason)
+        {
+            const string marker = "OCO_CANCEL_RETRY:";
+            var notes = ClearOcoCancelRetryNote(trade.Notes);
+            var retryNote = marker + reason.Replace('|', '/');
+            var maxPrefixLength = Math.Max(0, 500 - retryNote.Length - 3);
+            if (notes.Length > maxPrefixLength)
+                notes = notes[..maxPrefixLength];
+
+            trade.Notes = string.IsNullOrEmpty(notes)
+                ? Truncate(retryNote, 500)
+                : $"{notes} | {Truncate(retryNote, 500 - notes.Length - 3)}";
+            await _context.SaveChangesAsync();
+        }
+
+        private static string ClearOcoCancelRetryNote(string? notes)
+        {
+            if (string.IsNullOrEmpty(notes))
+                return string.Empty;
+
+            const string marker = "OCO_CANCEL_RETRY:";
+            var markerIndex = notes.IndexOf(marker, StringComparison.Ordinal);
+            if (markerIndex < 0)
+                return notes;
+
+            var separatorIndex = notes.LastIndexOf(
+                " | ", markerIndex, StringComparison.Ordinal);
+            return separatorIndex < 0
+                ? notes[..markerIndex].Trim()
+                : notes[..separatorIndex];
         }
 
         private async Task<decimal> GetFeeInQuoteAsync(
@@ -468,13 +509,11 @@ namespace TradingBot.Services
                     var ocoClientOrderId = await _brokerClient.PlaceOcoOrderAsync(
                         symbol, "SELL", quantity, stopLoss.Value, takeProfit.Value);
                     trade.OcoListId = ocoClientOrderId;
-                    trade.Notes = $"{trade.Notes} | OCO_CLIENT:{ocoClientOrderId}";
                     await _context.SaveChangesAsync();
                 }
                 catch (OcoPlacementOutcomeUnknownException ex)
                 {
                     trade.OcoListId = ex.ClientOrderId;
-                    trade.Notes = $"{trade.Notes} | OCO_CLIENT:{ex.ClientOrderId}";
                     await _context.SaveChangesAsync();
 
                     _logger.LogCritical(
@@ -496,8 +535,8 @@ namespace TradingBot.Services
 
                     try
                     {
-                        var closedTrade = await CloseTradeCoreAsync(trade.Id);
-                        if (closedTrade == null)
+                        var closeResult = await CloseTradeCoreAsync(trade.Id);
+                        if (closeResult.Trade == null)
                         {
                             throw new InvalidOperationException(
                                 $"Trade #{trade.Id} could not be closed after OCO placement failed.");
@@ -540,6 +579,13 @@ namespace TradingBot.Services
 
         public async Task<Trade?> CloseTradeAsync(int tradeId)
         {
+            var result = await CloseTradeWithOutcomeAsync(tradeId);
+            return result.Trade;
+        }
+
+        private async Task<CloseTradeResult> CloseTradeWithOutcomeAsync(
+            int tradeId)
+        {
             await _tradeLock.WaitAsync();
             try
             {
@@ -551,11 +597,11 @@ namespace TradingBot.Services
             }
         }
 
-        private async Task<Trade?> CloseTradeCoreAsync(int tradeId)
+        private async Task<CloseTradeResult> CloseTradeCoreAsync(int tradeId)
         {
             var trade = await _context.Trades.FindAsync(tradeId);
             if (trade == null || trade.Status != TradeStatus.Executed)
-                return null;
+                return new CloseTradeResult(null, false);
 
             // Phase 0: explicit kill-switch policy.
             // Closes are ALLOWED while the kill switch is active on purpose —
@@ -573,22 +619,70 @@ namespace TradingBot.Services
                 _logger.LogWarning(
                     "CloseTradeAsync skipped for #{Id} {Symbol}: invalid price {Price}",
                     trade.Id, trade.Symbol, currentPrice);
-                return null;
+                return new CloseTradeResult(null, false);
             }
 
             var closeSide = trade.Type == TradeType.Buy ? "SELL" : "BUY";
             if (!string.IsNullOrEmpty(trade.OcoListId))
             {
-                var cancelled = await _brokerClient.CancelOcoAsync(
-                    trade.Symbol, trade.OcoListId);
-                if (!cancelled)
+                OcoCancellationResult cancellation;
+                try
                 {
-                    _logger.LogWarning(
-                        "Failed to cancel OCO {Id} for trade #{TradeId}; aborting close.",
-                        trade.OcoListId, trade.Id);
-                    throw new InvalidOperationException(
-                        "Failed to cancel OCO. Aborting close to prevent double-sell.");
+                    cancellation = await _brokerClient.CancelOcoAsync(
+                        trade.Symbol, trade.OcoListId);
                 }
+                catch (Exception exception)
+                {
+                    var reason =
+                        $"OCO cancel outcome is unknown: {exception.Message}";
+                    await RecordOcoCancelRetryAsync(trade, reason);
+                    throw new OcoCloseAbortedException(
+                        $"Could not confirm OCO cancellation. {reason}",
+                        exception);
+                }
+
+                if (cancellation.Status ==
+                    OcoCancellationStatus.AlreadyFilledOrExpired)
+                {
+                    try
+                    {
+                        await _brokerClient.SyncOpenTradesAsync(
+                            _context, _logger);
+                        await _context.Entry(trade).ReloadAsync();
+                    }
+                    catch (Exception exception)
+                    {
+                        var reason =
+                            $"OCO is already complete but reconciliation failed: {exception.Message}";
+                        await RecordOcoCancelRetryAsync(trade, reason);
+                        throw new OcoCloseAbortedException(reason, exception);
+                    }
+
+                    if (trade.Status != TradeStatus.Executed)
+                        return new CloseTradeResult(trade, true);
+
+                    var incompleteReason =
+                        $"{cancellation.Reason ?? "The exchange reports the OCO is already complete."} " +
+                        "No closing fill has been reconciled yet.";
+                    await RecordOcoCancelRetryAsync(trade, incompleteReason);
+                    throw new OcoCloseAbortedException(incompleteReason);
+                }
+
+                if (cancellation.Status != OcoCancellationStatus.Cancelled)
+                {
+                    var reason = cancellation.Reason ??
+                        "The exchange did not confirm OCO cancellation.";
+                    await RecordOcoCancelRetryAsync(trade, reason);
+                    _logger.LogWarning(
+                        "Aborting close of trade #{TradeId}; OCO {OcoListId} cancellation is unconfirmed: {Reason}",
+                        trade.Id, trade.OcoListId, reason);
+                    throw new OcoCloseAbortedException(
+                        $"Failed to confirm OCO cancellation. {reason}");
+                }
+
+                trade.Notes = ClearOcoCancelRetryNote(trade.Notes);
+                trade.OcoListId = null;
+                await _context.SaveChangesAsync();
             }
 
             TradeFill closeFill;
@@ -707,7 +801,7 @@ namespace TradingBot.Services
                 "Closed trade #{Id} for {Symbol}: P&L = {PnL:C}",
                 tradeId, trade.Symbol, trade.ProfitLoss);
 
-            return trade;
+            return new CloseTradeResult(trade, false);
         }
 
         private async Task SaveChangesWithPortfolioRetryAsync(
@@ -1022,22 +1116,14 @@ namespace TradingBot.Services
         {
             if (trade.StopLoss.HasValue && currentPrice <= trade.StopLoss.Value)
             {
-                var closed = await CloseTradeAsync(trade.Id);
-                if (closed != null)
-                {
-                    closed.Status = TradeStatus.StopLossHit;
-                    anyClosed = true;
-                }
+                anyClosed |= await TryCloseTriggeredTradeAsync(
+                    trade, TradeStatus.StopLossHit);
             }
             else if (trade.TakeProfit.HasValue &&
                 currentPrice >= trade.TakeProfit.Value)
             {
-                var closed = await CloseTradeAsync(trade.Id);
-                if (closed != null)
-                {
-                    closed.Status = TradeStatus.TakeProfitHit;
-                    anyClosed = true;
-                }
+                anyClosed |= await TryCloseTriggeredTradeAsync(
+                    trade, TradeStatus.TakeProfitHit);
             }
             else
             {
@@ -1073,6 +1159,31 @@ namespace TradingBot.Services
     if (anyClosed) await _context.SaveChangesAsync();
     return anyClosed;
 }
+
+        private async Task<bool> TryCloseTriggeredTradeAsync(
+            Trade trade, TradeStatus triggeredStatus)
+        {
+            try
+            {
+                var result = await CloseTradeWithOutcomeAsync(trade.Id);
+                if (result.Trade is null)
+                    return trade.Status != TradeStatus.Executed;
+
+                if (result.ReconciledFromOco)
+                    return true;
+
+                result.Trade.Status = triggeredStatus;
+                return true;
+            }
+            catch (OcoCloseAbortedException exception)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "SL/TP close for trade #{TradeId} was deferred; it will be retried on the next tick",
+                    trade.Id);
+                return false;
+            }
+        }
 
         public async Task<int> RunAutoTradingCycleAsync()
         {

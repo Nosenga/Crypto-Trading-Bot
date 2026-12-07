@@ -302,8 +302,8 @@ public class BinanceBroker : IBrokerClient
                     Status = TradeStatus.Executed,
                     ExecutedAt = ocoOrder.TransactionTime,
                     OcoListId = ocoOrder.ListClientOrderId,
-                    Notes = $"OCO_CLIENT:{ocoOrder.ListClientOrderId} | " +
-                        $"Binance OCO {ocoOrder.Id}; entry price estimated at reconciliation"
+                    Notes = $"Binance OCO {ocoOrder.Id}; " +
+                        "entry price estimated at reconciliation"
                 });
             }
         }
@@ -492,29 +492,29 @@ public class BinanceBroker : IBrokerClient
                     trade.Status == TradeStatus.Executed &&
                         (trade.Notes == null ||
                          !trade.Notes.Contains("close=")) &&
-                        (trade.OcoListId != null ||
-                         (trade.Notes != null &&
-                          trade.Notes.Contains("OCO_REARM_PENDING:"))))
+                        trade.OcoListId != null)
                 .ToListAsync();
 
             foreach (var trade in openTrades)
             {
-                    var tradeNotes = trade.Notes ?? string.Empty;
-                var rearmMatch = System.Text.RegularExpressions.Regex.Match(
-                        tradeNotes,
-                    @"OCO_REARM_PENDING:([^| ]+)");
-                if (rearmMatch.Success)
+                if (trade.Notes?.Contains(
+                    "OCO_REARM_PENDING:", StringComparison.Ordinal) == true)
                 {
-                    var rearmClientOrderId = rearmMatch.Groups[1].Value;
+                    var rearmClientOrderId = trade.OcoListId;
+                    if (string.IsNullOrEmpty(rearmClientOrderId))
+                    {
+                        logger.LogError(
+                            "Trade #{Id} has a pending OCO rearm without an OCO list ID",
+                            trade.Id);
+                        continue;
+                    }
+
                     var existingOco = await client.SpotApi.Trading.GetOcoOrderAsync(
                         listClientOrderId: rearmClientOrderId);
                     if (existingOco.Success)
                     {
                         trade.Notes = RemoveNoteValue(
                             trade.Notes, "OCO_REARM_PENDING");
-                        trade.Notes = SetNoteValue(
-                            trade.Notes, "OCO_CLIENT", rearmClientOrderId);
-                        trade.OcoListId = rearmClientOrderId;
                     }
                     else if (existingOco.Error?.Code == -2013)
                     {
@@ -667,6 +667,7 @@ public class BinanceBroker : IBrokerClient
                     trade.ClosedAt = closedAt;
                     trade.Quantity = totalClosedQuantity;
                     trade.TotalValue = totalClosedCost;
+                    trade.OcoListId = null;
                     trade.Notes =
                         $"{trade.Notes} | close={filledSell.Id} (Synced)";
                 }
@@ -676,12 +677,9 @@ public class BinanceBroker : IBrokerClient
                     trade.TotalValue = currentCostBasis - allocatedCost;
                     var replacementClientOrderId =
                         $"{BotOcoClientOrderIdPrefix}{Guid.NewGuid():N}";
-                    trade.OcoListId = null;
-                    trade.Notes = RemoveNoteValue(
-                        trade.Notes, "OCO_CLIENT");
+                    trade.OcoListId = replacementClientOrderId;
                     trade.Notes = SetNoteValue(
-                        trade.Notes, "OCO_REARM_PENDING",
-                        replacementClientOrderId);
+                        trade.Notes, "OCO_REARM_PENDING", "1");
                     rearmRequests.Add((trade, replacementClientOrderId));
                 }
 
@@ -759,8 +757,6 @@ public class BinanceBroker : IBrokerClient
                     clientOrderId);
                 trade.Notes = RemoveNoteValue(
                     trade.Notes, "OCO_REARM_PENDING");
-                trade.Notes = SetNoteValue(
-                    trade.Notes, "OCO_CLIENT", placedClientOrderId);
                 trade.OcoListId = placedClientOrderId;
                 await db.SaveChangesAsync();
             }
@@ -780,39 +776,98 @@ public class BinanceBroker : IBrokerClient
         }
     }
 
-    public async Task<bool> CancelOcoAsync(
+    public async Task<OcoCancellationResult> CancelOcoAsync(
         string symbol, string listClientOrderId)
     {
         await _rateLimiter.WaitAsync();
         try
         {
             using var client = CreateClient();
-            var result = long.TryParse(listClientOrderId, out var orderListId)
-                ? await client.SpotApi.Trading.CancelOcoOrderAsync(
-                    symbol, orderListId: orderListId)
-                : await client.SpotApi.Trading.CancelOcoOrderAsync(
-                    symbol, listClientOrderId: listClientOrderId);
-
-            if (!result.Success)
+            try
             {
-                _logger.LogWarning(
-                    "Failed to cancel OCO {Id}: {Error}",
-                    listClientOrderId, result.Error?.Message);
-                return false;
-            }
+                var result = long.TryParse(listClientOrderId, out var orderListId)
+                    ? await client.SpotApi.Trading.CancelOcoOrderAsync(
+                        symbol, orderListId: orderListId)
+                    : await client.SpotApi.Trading.CancelOcoOrderAsync(
+                        symbol, listClientOrderId: listClientOrderId);
 
-            _logger.LogInformation("Successfully cancelled OCO {Id}", listClientOrderId);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Exception cancelling OCO {Id}", listClientOrderId);
-            return false;
+                if (result.Success)
+                {
+                    if (result.Data.OrderReports?.Any(order =>
+                        order.Side == OrderSide.Sell &&
+                        order.QuantityFilled > 0) == true)
+                    {
+                        return new OcoCancellationResult(
+                            OcoCancellationStatus.AlreadyFilledOrExpired,
+                            "The OCO cancellation response includes a filled sell leg.");
+                    }
+
+                    _logger.LogInformation(
+                        "Successfully cancelled OCO {Id}", listClientOrderId);
+                    return new OcoCancellationResult(
+                        OcoCancellationStatus.Cancelled);
+                }
+
+                return await ClassifyFailedOcoCancellationAsync(
+                    client,
+                    listClientOrderId,
+                    $"Cancel request failed: {result.Error?.Message ?? "unknown exchange error"}");
+            }
+            catch (Exception exception)
+            {
+                _logger.LogError(
+                    exception, "Exception cancelling OCO {Id}", listClientOrderId);
+                return await ClassifyFailedOcoCancellationAsync(
+                    client,
+                    listClientOrderId,
+                    $"Cancel request outcome is unknown: {exception.Message}");
+            }
         }
         finally
         {
             _rateLimiter.Release();
         }
+    }
+
+    private async Task<OcoCancellationResult> ClassifyFailedOcoCancellationAsync(
+        BinanceClient client, string listClientOrderId, string reason)
+    {
+        try
+        {
+            var status = await client.SpotApi.Trading.GetOcoOrderAsync(
+                listClientOrderId: listClientOrderId);
+            if (status.Success &&
+                (status.Data.ListStatusType == ListStatusType.Done ||
+                 status.Data.OrderReports?.Any(order =>
+                     order.Side == OrderSide.Sell &&
+                     order.QuantityFilled > 0) == true))
+            {
+                return new OcoCancellationResult(
+                    OcoCancellationStatus.AlreadyFilledOrExpired,
+                    $"{reason} Exchange reports the OCO is already complete.");
+            }
+
+            if (!status.Success)
+            {
+                reason +=
+                    $" OCO status could not be verified: {status.Error?.Message ?? "unknown exchange error"}";
+            }
+            else
+            {
+                reason +=
+                    $" Exchange OCO status is {status.Data.ListStatusType}.";
+            }
+        }
+        catch (Exception exception)
+        {
+            reason += $" OCO status lookup failed: {exception.Message}";
+        }
+
+        _logger.LogWarning(
+            "Could not confirm cancellation of OCO {Id}: {Reason}",
+            listClientOrderId, reason);
+        return new OcoCancellationResult(
+            OcoCancellationStatus.FailedOrUnknown, reason);
     }
 
     public Task<TradeFill> PlaceMarketOrderAsync(

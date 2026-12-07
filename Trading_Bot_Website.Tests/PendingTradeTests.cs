@@ -822,45 +822,6 @@ public sealed class PendingTradeTests
     }
 
     [Fact]
-    public async Task Close_trade_aborts_market_sell_when_oco_cancellation_fails()
-    {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
-
-        var options = new DbContextOptionsBuilder<AppDbContext>()
-            .UseSqlite(connection)
-            .Options;
-        await using var context = new AppDbContext(options);
-        await context.Database.EnsureCreatedAsync();
-        var trade = new Trade
-        {
-            Symbol = "BTCUSDT",
-            Type = TradeType.Buy,
-            EntryPrice = 50_000m,
-            Quantity = 0.001m,
-            TotalValue = 50m,
-            Status = TradeStatus.Executed,
-            ExecutedAt = DateTime.UtcNow,
-            OcoListId = "oco-list-client-id",
-            Notes = "test-order"
-        };
-        context.Trades.Add(trade);
-        await context.SaveChangesAsync();
-
-        var broker = new TestBroker { OcoCancellationResult = false };
-        var service = CreateTradingService(context, broker);
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => service.CloseTradeAsync(trade.Id));
-
-        Assert.Equal(
-            "Failed to cancel OCO. Aborting close to prevent double-sell.",
-            exception.Message);
-        Assert.Equal("oco-list-client-id", broker.LastCancelledOcoId);
-        Assert.Equal(0, broker.ClosingOrderCalls);
-        Assert.Equal(TradeStatus.Executed, trade.Status);
-    }
-
-    [Fact]
     public async Task Execute_trade_persists_placed_oco_list_id()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");

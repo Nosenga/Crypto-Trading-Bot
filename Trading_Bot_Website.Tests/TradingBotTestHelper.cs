@@ -73,8 +73,13 @@ internal static class TradingBotTestHelper
         public bool NormalizeOcoPricesToCents { get; init; }
         public decimal? LastOcoStopPrice { get; private set; }
         public decimal? LastOcoLimitPrice { get; private set; }
-        public bool OcoCancellationResult { get; init; } = true;
+        public OcoCancellationStatus OcoCancellationOutcome { get; init; } =
+            OcoCancellationStatus.Cancelled;
+        public string? OcoCancellationReason { get; init; }
         public string? LastCancelledOcoId { get; private set; }
+        public int SyncOpenTradesCalls { get; private set; }
+        public Func<AppDbContext, Task>? SyncOpenTradesAction { get; init; }
+        public List<string> OcoAndCloseCalls { get; } = new();
         public TradeFill? OrderByClientId { get; init; }
         public string? LastLookupClientOrderId { get; private set; }
         public Exception? OrderLookupException { get; init; }
@@ -111,6 +116,7 @@ internal static class TradingBotTestHelper
         {
             ClosingOrderCalls++;
             LastClosingQuantity = quantity;
+            OcoAndCloseCalls.Add("sell");
             return Task.FromResult(ClosingOrderFill ??
                 new TradeFill("test-close-order", quantity, 50_000m, 0m, "USDT"));
         }
@@ -133,13 +139,21 @@ internal static class TradingBotTestHelper
                 ? (decimal.Ceiling(stopPrice * 100m) / 100m,
                     decimal.Floor(limitPrice * 100m) / 100m)
                 : (stopPrice, limitPrice));
-        public Task SyncOpenTradesAsync(AppDbContext db, ILogger logger) =>
-            Task.CompletedTask;
+        public async Task SyncOpenTradesAsync(AppDbContext db, ILogger logger)
+        {
+            SyncOpenTradesCalls++;
+            OcoAndCloseCalls.Add("sync");
+            if (SyncOpenTradesAction is not null)
+                await SyncOpenTradesAction(db);
+        }
         public Task<bool> CancelOrderAsync(string orderId) => Task.FromResult(true);
-        public Task<bool> CancelOcoAsync(string symbol, string listClientOrderId)
+        public Task<OcoCancellationResult> CancelOcoAsync(
+            string symbol, string listClientOrderId)
         {
             LastCancelledOcoId = listClientOrderId;
-            return Task.FromResult(OcoCancellationResult);
+            OcoAndCloseCalls.Add("cancel");
+            return Task.FromResult(new OcoCancellationResult(
+                OcoCancellationOutcome, OcoCancellationReason));
         }
         public Task<object> GetOrderStatusAsync(string orderId) =>
             Task.FromResult<object>(new { Id = orderId, Status = "FILLED" });

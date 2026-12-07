@@ -34,13 +34,24 @@ namespace TradingBot.Core.Interfaces
             string symbol, decimal stopPrice, decimal limitPrice);
         Task SyncOpenTradesAsync(AppDbContext db, ILogger logger);
         Task<bool> CancelOrderAsync(string orderId);
-        Task<bool> CancelOcoAsync(string symbol, string listClientOrderId);
+        Task<OcoCancellationResult> CancelOcoAsync(
+            string symbol, string listClientOrderId);
         
         // 4. Order Status
         Task<object> GetOrderStatusAsync(string orderId); // You can create an OrderResponse model for this
         Task<TradeFill?> GetOrderByClientIdAsync(
             string symbol, string clientOrderId);
     }
+
+    public enum OcoCancellationStatus
+    {
+        Cancelled,
+        AlreadyFilledOrExpired,
+        FailedOrUnknown
+    }
+
+    public sealed record OcoCancellationResult(
+        OcoCancellationStatus Status, string? Reason = null);
 
     public sealed class OcoPlacementOutcomeUnknownException : InvalidOperationException
     {

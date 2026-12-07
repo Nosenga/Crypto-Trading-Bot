@@ -12,3 +12,4 @@ tradingbot.db
 *.log
 temp_vars.txt
 temp_vars.txt
+item4-migrations.sql

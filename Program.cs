@@ -158,29 +158,23 @@ using (var scope = app.Services.CreateScope())
 
         foreach (var exchangePosition in exchangePositions)
         {
-            var clientOrderMarker = exchangePosition.Notes?
-                .Split('|', StringSplitOptions.TrimEntries)
-                .FirstOrDefault();
-            if (string.IsNullOrEmpty(clientOrderMarker) ||
-                !clientOrderMarker.StartsWith(
-                    "OCO_CLIENT:", StringComparison.Ordinal))
+            var ocoListId = exchangePosition.OcoListId;
+            if (string.IsNullOrEmpty(ocoListId))
             {
                 logger.LogWarning(
-                    "Skipping exchange position {Symbol}: its bot OCO marker is missing",
+                    "Skipping exchange position {Symbol}: its OCO list ID is missing",
                     exchangePosition.Symbol);
                 continue;
             }
 
             var alreadyTracked = dbPositions.Any(trade =>
-                trade.Notes?.Contains(
-                    clientOrderMarker, StringComparison.Ordinal) == true);
+                trade.OcoListId == ocoListId);
             if (alreadyTracked)
                 continue;
 
             var ambiguousExistingPosition = dbPositions.Any(trade =>
                 trade.Symbol == exchangePosition.Symbol &&
-                (trade.Notes == null ||
-                 !trade.Notes.Contains("OCO_CLIENT:", StringComparison.Ordinal)));
+                trade.OcoListId == null);
             if (ambiguousExistingPosition)
             {
                 logger.LogWarning(
