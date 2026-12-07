@@ -110,8 +110,11 @@ namespace TradingBot.Services
                         isTrending
                             ? StrategyStatus.Active
                             : StrategyStatus.Paused,
-                    StrategyType.RSI or StrategyType.BollingerBands or
-                        StrategyType.BollingerReversion =>
+                    StrategyType.BollingerBands =>
+                        isTrending
+                            ? StrategyStatus.Active
+                            : StrategyStatus.Paused,
+                    StrategyType.RSI or StrategyType.BollingerReversion =>
                         isTrending
                             ? StrategyStatus.Paused
                             : StrategyStatus.Active,

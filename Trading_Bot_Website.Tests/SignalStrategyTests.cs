@@ -19,7 +19,7 @@ public sealed class SignalStrategyTests
             latest.Close = 90m;
             latest.SMA50 = 100m;
             latest.RSI = 20m;
-        });
+        }, macroAdx: 19m);
 
         Assert.DoesNotContain(
             signals, signal => signal.Source == "RSI (15m)");
@@ -28,22 +28,35 @@ public sealed class SignalStrategyTests
     [Theory]
     [InlineData(99, 30)]
     [InlineData(101, 24)]
-    public async Task Bearish_or_non_trending_hourly_candle_blocks_signals(
+    public async Task Bearish_or_non_trending_hourly_candle_blocks_trend_buys(
         decimal macroClose, decimal macroAdx)
     {
         var signals = await GenerateSignalsAsync(
-            latest => latest.RSI = 20m,
+            latest =>
+            {
+                latest.SMA20 = 101m;
+                latest.SMA50 = 100m;
+                latest.MACDLine = 2m;
+                latest.MACDSignal = 1m;
+            },
             macroClose,
             macroAdx);
 
-        Assert.Empty(signals);
+        Assert.DoesNotContain(signals, signal =>
+            signal.Type is SignalType.Buy or SignalType.StrongBuy &&
+            signal.Source is "MA Crossover (15m)" or
+                "MACD (15m)" or
+                "Confluence (15m)" or
+                "Volume Breakout (15m)" or
+                "Bollinger Bands (15m)");
     }
 
     [Fact]
     public async Task Signals_use_15_minute_source_and_candle_timestamp()
     {
         var signals = await GenerateSignalsAsync(
-            latest => latest.RSI = 20m);
+            latest => latest.RSI = 20m,
+            macroAdx: 19m);
 
         var signal = Assert.Single(
             signals.Where(signal => signal.Source == "RSI (15m)"));
@@ -58,11 +71,248 @@ public sealed class SignalStrategyTests
     {
         var signals = await GenerateSignalsAsync(
             latest => latest.RSI = 44.9m,
-            microTargetEnabled: true);
+            macroClose: 99m,
+            macroAdx: 30m,
+            microTargetEnabled: true,
+            candleCount: 50);
 
         Assert.Contains(signals, signal =>
             signal.Source == "MicroTarget (15m)" &&
             signal.Type == SignalType.Buy);
+    }
+
+    [Fact]
+    public async Task No_1h_macro_row_does_not_crash_and_micro_target_still_fires()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest => latest.RSI = 44m,
+            microTargetEnabled: true,
+            includeMacroCandle: false,
+            candleCount: 50);
+
+        Assert.Contains(signals, signal =>
+            signal.Source == "MicroTarget (15m)" &&
+            signal.Type == SignalType.Buy);
+    }
+
+    [Fact]
+    public async Task Empty_15m_list_returns_no_signals_without_throwing()
+    {
+        var signals = await GenerateSignalsAsync(
+            _ => { },
+            candleCount: 0,
+            microTargetEnabled: true);
+
+        Assert.Empty(signals);
+    }
+
+    [Fact]
+    public async Task Null_1h_ADX_skips_RSI_and_Bollinger_reversion_without_throwing()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest =>
+            {
+                latest.Close = 90m;
+                latest.RSI = 20m;
+                latest.BollingerLower = 90m;
+            },
+            macroAdx: null);
+
+        Assert.DoesNotContain(
+            signals, signal => signal.Source == "RSI (15m)");
+        Assert.DoesNotContain(
+            signals, signal => signal.Source == "Bollinger Reversion (15m)");
+    }
+
+    [Fact]
+    public async Task RSI_sell_is_generated_in_trending_regime_for_open_trade_exit()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest => latest.RSI = 80m,
+            macroClose: 99m,
+            macroAdx: 30m);
+
+        Assert.Contains(signals, signal =>
+            signal.Source == "RSI (15m)" &&
+            signal.Type == SignalType.StrongSell);
+    }
+
+    [Fact]
+    public async Task Bollinger_reversion_sell_is_generated_in_trending_regime()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest =>
+            {
+                latest.Close = 100m;
+                latest.SMA20 = 100m;
+            },
+            macroAdx: 30m);
+
+        Assert.Contains(signals, signal =>
+            signal.Source == "Bollinger Reversion (15m)" &&
+            signal.Type == SignalType.Sell);
+    }
+
+    [Fact]
+    public async Task Micro_target_buy_requires_50_closed_15m_candles()
+    {
+        var fewerThan50Candles = await GenerateSignalsAsync(
+            latest =>
+            {
+                latest.RSI = 44m;
+                latest.SMA20 = 101m;
+            },
+            microTargetEnabled: true,
+            candleCount: 49,
+            includeMacroCandle: false);
+        var exactly50Candles = await GenerateSignalsAsync(
+            latest =>
+            {
+                latest.RSI = 44m;
+                latest.SMA20 = 101m;
+            },
+            microTargetEnabled: true,
+            candleCount: 50,
+            includeMacroCandle: false);
+
+        Assert.Empty(fewerThan50Candles);
+        Assert.Contains(exactly50Candles, signal =>
+            signal.Source == "MicroTarget (15m)" &&
+            signal.Type == SignalType.Buy);
+    }
+
+    [Fact]
+    public async Task Bearish_1h_macro_still_emits_MA_cross_sell_for_open_trade_exit()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest =>
+            {
+                latest.SMA20 = 99m;
+                latest.SMA50 = 100m;
+            },
+            macroClose: 99m,
+            macroAdx: 30m,
+            candleCount: 2);
+
+        Assert.Contains(signals, signal =>
+            signal.Source == "MA Crossover (15m)" &&
+            signal.Type == SignalType.Sell);
+    }
+
+    [Fact]
+    public async Task Bearish_1h_macro_still_emits_MACD_sell()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest => latest.MACDLine = -1m,
+            macroClose: 99m,
+            macroAdx: 30m,
+            candleCount: 2);
+
+        Assert.Contains(signals, signal =>
+            signal.Source == "MACD (15m)" &&
+            signal.Type == SignalType.Sell);
+    }
+
+    [Fact]
+    public async Task Bollinger_breakout_buys_only_in_trend_and_reversion_only_in_range()
+    {
+        var trendingBreakout = await GenerateSignalsAsync(
+            latest =>
+            {
+                latest.Close = 100m;
+                latest.BollingerLower = 100m;
+            });
+        var bearishBreakout = await GenerateSignalsAsync(
+            latest =>
+            {
+                latest.Close = 100m;
+                latest.BollingerLower = 100m;
+            },
+            macroClose: 99m,
+            macroAdx: 30m);
+        var trendingReversion = await GenerateSignalsAsync(
+            latest =>
+            {
+                latest.Close = 90m;
+                latest.BollingerLower = 90m;
+            });
+        var rangingReversion = await GenerateSignalsAsync(
+            latest =>
+            {
+                latest.Close = 90m;
+                latest.BollingerLower = 90m;
+            },
+            macroClose: 99m,
+            macroAdx: 19m);
+
+        Assert.Contains(trendingBreakout, signal =>
+            signal.Source == "Bollinger Bands (15m)" &&
+            signal.Type == SignalType.Buy);
+        Assert.DoesNotContain(bearishBreakout, signal =>
+            signal.Source == "Bollinger Bands (15m)" &&
+            signal.Type == SignalType.Buy);
+        Assert.DoesNotContain(trendingReversion, signal =>
+            signal.Source == "Bollinger Reversion (15m)" &&
+            signal.Type == SignalType.StrongBuy);
+        Assert.Contains(rangingReversion, signal =>
+            signal.Source == "Bollinger Reversion (15m)" &&
+            signal.Type == SignalType.StrongBuy);
+    }
+
+    [Fact]
+    public async Task Bearish_1h_macro_does_not_suppress_sell_for_open_trend_position()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest =>
+            {
+                latest.Close = 120m;
+                latest.SMA20 = 99m;
+                latest.SMA50 = 100m;
+                latest.MACDLine = -1m;
+                latest.BollingerUpper = 110m;
+            },
+            macroClose: 99m,
+            macroAdx: 30m,
+            candleCount: 2);
+
+        Assert.Contains(signals, signal =>
+            signal.Source == "MA Crossover (15m)" &&
+            signal.Type == SignalType.Sell);
+        Assert.Contains(signals, signal =>
+            signal.Source == "MACD (15m)" &&
+            signal.Type == SignalType.Sell);
+        Assert.Contains(signals, signal =>
+            signal.Source == "Confluence (15m)" &&
+            signal.Type == SignalType.Sell);
+        Assert.Contains(signals, signal =>
+            signal.Source == "Bollinger Bands (15m)" &&
+            signal.Type == SignalType.Sell);
+    }
+
+    [Fact]
+    public async Task RSI_generates_signal_in_ranging_regime()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest => latest.RSI = 20m,
+            macroClose: 99m,
+            macroAdx: 19m);
+
+        Assert.Contains(signals, signal => signal.Source == "RSI (15m)");
+    }
+
+    [Fact]
+    public async Task MA_cross_is_suppressed_when_hourly_adx_is_below_25()
+    {
+        var signals = await GenerateSignalsAsync(
+            latest =>
+            {
+                latest.SMA20 = 101m;
+                latest.SMA50 = 100m;
+            },
+            macroAdx: 24m);
+
+        Assert.DoesNotContain(
+            signals, signal => signal.Source == "MA Crossover (15m)");
     }
 
     [Fact]
@@ -80,7 +330,9 @@ public sealed class SignalStrategyTests
     public async Task Generated_signals_expire_one_hour_after_generation()
     {
         var beforeGeneration = DateTime.UtcNow;
-        var signals = await GenerateSignalsAsync(latest => latest.RSI = 20m);
+        var signals = await GenerateSignalsAsync(
+            latest => latest.RSI = 20m,
+            macroAdx: 19m);
         var afterGeneration = DateTime.UtcNow;
 
         Assert.NotEmpty(signals);
@@ -115,7 +367,7 @@ public sealed class SignalStrategyTests
         {
             latest.Close = 90m;
             latest.BollingerLower = 90m;
-        });
+        }, macroAdx: 19m);
 
         Assert.Contains(signals, signal =>
             signal.Source == "Bollinger Reversion (15m)" &&
@@ -130,7 +382,7 @@ public sealed class SignalStrategyTests
             latest.Close = 100m;
             latest.BollingerLower = 90m;
             latest.SMA20 = 100m;
-        });
+        }, macroAdx: 19m);
 
         Assert.Contains(signals, signal =>
             signal.Source == "Bollinger Reversion (15m)" &&
@@ -242,8 +494,10 @@ public sealed class SignalStrategyTests
     private static async Task<List<Signal>> GenerateSignalsAsync(
         Action<MarketData> customizeLatest,
         decimal macroClose = 101m,
-        decimal macroAdx = 30m,
-        bool microTargetEnabled = false)
+        decimal? macroAdx = 30m,
+        bool microTargetEnabled = false,
+        int candleCount = 50,
+        bool includeMacroCandle = true)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -255,23 +509,26 @@ public sealed class SignalStrategyTests
 
         var now = new DateTime(
             2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
-        context.MarketData.Add(new MarketData
+        if (includeMacroCandle)
         {
-            Symbol = "BTCUSDT",
-            Timeframe = "1h",
-            Open = 100m,
-            High = 102m,
-            Low = 99m,
-            Close = macroClose,
-            Volume = 100m,
-            Timestamp = now,
-            CloseTime = now.AddHours(1),
-            IsClosed = true,
-            SMA50 = 100m,
-            ADX = macroAdx
-        });
+            context.MarketData.Add(new MarketData
+            {
+                Symbol = "BTCUSDT",
+                Timeframe = "1h",
+                Open = 100m,
+                High = 102m,
+                Low = 99m,
+                Close = macroClose,
+                Volume = 100m,
+                Timestamp = now,
+                CloseTime = now.AddHours(1),
+                IsClosed = true,
+                SMA50 = 100m,
+                ADX = macroAdx
+            });
+        }
 
-        var candles = Enumerable.Range(0, 50)
+        var candles = Enumerable.Range(0, candleCount)
             .Select(index => new MarketData
             {
                 Symbol = "BTCUSDT",
@@ -293,7 +550,8 @@ public sealed class SignalStrategyTests
                 BollingerLower = 90m
             })
             .ToList();
-        customizeLatest(candles[^1]);
+        if (candles.Count > 0)
+            customizeLatest(candles[^1]);
         context.MarketData.AddRange(candles);
         await context.SaveChangesAsync();
 

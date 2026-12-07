@@ -58,6 +58,18 @@ namespace TradingBot.Services
         private static string Truncate(string s, int max = 450) =>
             s.Length <= max ? s : s[..max];
 
+        private static decimal MicroTargetExitPrice(
+            decimal entryPrice, decimal targetPercent, decimal feeRate)
+        {
+            // Strategy.TakeProfitPercent is the only MicroTarget target source.
+            var targetFraction = targetPercent / 100m;
+            return entryPrice * (1 + feeRate) *
+                (1 + targetFraction) / (1 - feeRate);
+        }
+
+        private static bool IsMicroTargetSignalSource(string? signalSource) =>
+            signalSource is "MicroTarget" or "MicroTarget (15m)";
+
         private static decimal ReadNoteDecimal(
             string? notes, string key, decimal defaultValue)
         {
@@ -131,6 +143,21 @@ namespace TradingBot.Services
                     $"Symbol {symbol} is not in the allowed trading whitelist.");
             }
 
+            var isMicroTargetTrade = IsMicroTargetSignalSource(signalSource);
+            Strategy? microTargetStrategy = null;
+            if (isMicroTargetTrade)
+            {
+                microTargetStrategy = await _context.Strategies
+                    .FirstOrDefaultAsync(item =>
+                        item.Type == StrategyType.MicroTarget &&
+                        item.Name == strategy);
+                if (microTargetStrategy is null)
+                {
+                    throw new InvalidOperationException(
+                        $"MicroTarget strategy '{strategy}' was not found.");
+                }
+            }
+
             // Kill switch blocks all order paths, including manual trades.
             if (_safety.IsKillSwitchActive)
             {
@@ -166,7 +193,11 @@ namespace TradingBot.Services
 
             if (type == TradeType.Buy && signalPrice is decimal referencePrice)
             {
-                const decimal maxDrift = 0.005m;
+                var maxDriftPercent = isMicroTargetTrade
+                    ? _configuration.GetValue<decimal>(
+                        "TradingBot:MicroTargetMode:MaxDriftPercent", 0.1m)
+                    : 0.5m;
+                var maxDrift = maxDriftPercent / 100m;
                 if (currentPrice > referencePrice * (1 + maxDrift))
                 {
                     throw new InvalidOperationException(
@@ -174,7 +205,7 @@ namespace TradingBot.Services
                 }
             }
 
-            if (stopLoss is > 0 && takeProfit is > 0)
+            if (!isMicroTargetTrade && stopLoss is > 0 && takeProfit is > 0)
             {
                 var normalizedPrices = await _brokerClient.NormalizeOcoPricesAsync(
                     symbol, stopLoss.Value, takeProfit.Value);
@@ -187,6 +218,13 @@ namespace TradingBot.Services
                     throw new InvalidOperationException(
                         $"OCO stop and take-profit prices are invalid for the current {symbol} price.");
                 }
+            }
+            else if (isMicroTargetTrade &&
+                stopLoss is > 0 &&
+                stopLoss.Value >= currentPrice)
+            {
+                throw new InvalidOperationException(
+                    $"OCO stop and take-profit prices are invalid for the current {symbol} price.");
             }
 
             var portfolio = await GetPortfolioAsync();
@@ -326,6 +364,38 @@ namespace TradingBot.Services
                         "must be reconciled before retrying.",
                         ex);
                 }
+            }
+
+            if (isMicroTargetTrade)
+            {
+                takeProfit = MicroTargetExitPrice(
+                    trade.EntryPrice,
+                    microTargetStrategy!.TakeProfitPercent,
+                    FeeRate);
+                decimal? normalizedStopPrice = stopLoss;
+                if (stopLoss is > 0)
+                {
+                    var normalizedPrices =
+                        await _brokerClient.NormalizeOcoPricesAsync(
+                            symbol, stopLoss.Value, takeProfit.Value);
+                    normalizedStopPrice = normalizedPrices.StopPrice;
+                    takeProfit = normalizedPrices.LimitPrice;
+                    if (normalizedStopPrice.Value >= trade.EntryPrice)
+                    {
+                        throw new InvalidOperationException(
+                            $"MicroTarget stop-loss {normalizedStopPrice} is not below the fill price {trade.EntryPrice}.");
+                    }
+                }
+
+                if (takeProfit.Value <= trade.EntryPrice)
+                {
+                    throw new InvalidOperationException(
+                        $"MicroTarget take-profit {takeProfit} is not above the fill price {trade.EntryPrice}.");
+                }
+
+                stopLoss = normalizedStopPrice;
+                trade.StopLoss = stopLoss;
+                trade.TakeProfit = takeProfit;
             }
 
             trade.Fees = recordedEntryFee;
@@ -910,21 +980,8 @@ namespace TradingBot.Services
                     anyClosed = true;
                 }
             }
-            else if (IsMicroTargetTrade(trade) &&
-                trade.EntryPrice > 0 &&
-                (currentPrice - trade.EntryPrice) / trade.EntryPrice >=
-                _configuration.GetValue<decimal>(
-                    "TradingBot:MicroTargetMode:TargetProfitPercent",
-                    0.5m) / 100m)
-            {
-                var closed = await CloseTradeAsync(trade.Id);
-                if (closed != null)
-                {
-                    closed.Status = TradeStatus.TakeProfitHit;
-                    anyClosed = true;
-                }
-            }
-            else if (trade.TakeProfit.HasValue && currentPrice >= trade.TakeProfit.Value)
+            else if (trade.TakeProfit.HasValue &&
+                currentPrice >= trade.TakeProfit.Value)
             {
                 var closed = await CloseTradeAsync(trade.Id);
                 if (closed != null)
@@ -1170,7 +1227,7 @@ namespace TradingBot.Services
         };
 
         private static bool IsMicroTargetTrade(Trade trade) =>
-            trade.SignalSource is "MicroTarget" or "MicroTarget (15m)";
+            IsMicroTargetSignalSource(trade.SignalSource);
 
         public async Task<Dictionary<string, object>> GetDashboardStatsAsync()
         {

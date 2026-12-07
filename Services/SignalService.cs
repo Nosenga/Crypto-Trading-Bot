@@ -47,13 +47,14 @@ namespace TradingBot.Services
                 .OrderByDescending(m => m.Timestamp)
                 .FirstOrDefaultAsync();
 
-            if (macroCandle?.SMA50 is not decimal macroSma50 ||
-                macroCandle.ADX is not decimal macroAdx ||
-                macroCandle.Close <= macroSma50 ||
-                macroAdx < 25m)
-            {
-                return signals;
-            }
+            var hasBullishTrendMacro =
+                macroCandle?.SMA50 is decimal macroSma50 &&
+                macroCandle.ADX is decimal macroAdx &&
+                macroCandle.Close > macroSma50 &&
+                macroAdx >= 25m;
+            var isRangingRegime =
+                macroCandle?.ADX is decimal rangingAdx &&
+                rangingAdx < 20m;
 
             var data = await _context.MarketData
                 .Where(m => m.Symbol == symbol &&
@@ -62,49 +63,51 @@ namespace TradingBot.Services
                 .Take(100)
                 .ToListAsync();
 
-            if (data.Count < 50) return signals;
+            if (data.Count == 0) return signals;
 
             data.Reverse();
             var latest = data.Last();
+            var hasEntryHistory = data.Count >= 50;
+            var canEnterTrend = hasEntryHistory && hasBullishTrendMacro;
 
-            // 1. Moving Average Crossover Signal
-            var maSignal = AnalyzeMASignal(data, latest);
-            if (maSignal != null) signals.Add(maSignal);
-
-            // 2. RSI Signal
-            var rsiSignal = AnalyzeRSISignal(latest);
-            if (rsiSignal != null) signals.Add(rsiSignal);
-
-            // 3. MACD Signal
-            var macdSignal = AnalyzeMACDSignal(data, latest);
-            if (macdSignal != null) signals.Add(macdSignal);
-
-            // 4. Bollinger Bands Signal
-            var bbSignal = AnalyzeBollingerSignal(latest);
-            if (bbSignal != null) signals.Add(bbSignal);
-
-            // 5. Bollinger mean-reversion strategy
-            var bollingerReversionSignal =
-                AnalyzeBollingerReversionSignal(latest);
-            if (bollingerReversionSignal != null)
-                signals.Add(bollingerReversionSignal);
-
-            // 6. MACD and RSI confluence strategy
-            var confluenceSignal = AnalyzeConfluenceSignal(latest);
-            if (confluenceSignal != null) signals.Add(confluenceSignal);
-
-            // 7. Volume-confirmed breakout strategy
-            var volumeBreakoutSignal =
-                AnalyzeVolumeBreakoutSignal(data, latest);
-            if (volumeBreakoutSignal != null)
-                signals.Add(volumeBreakoutSignal);
-
-            if (_configuration.GetValue<bool>(
-                    "TradingBot:MicroTargetMode:Enabled"))
+            if (data.Count >= 2)
             {
-                var microTargetSignal = AnalyzeMicroTargetSignal(latest);
-                if (microTargetSignal != null)
-                    signals.Add(microTargetSignal);
+                AddSignalIfAllowed(
+                    AnalyzeMASignal(data, latest), canEnterTrend);
+                AddSignalIfAllowed(
+                    AnalyzeMACDSignal(data, latest), canEnterTrend);
+            }
+
+            if (data.Count >= 1)
+            {
+                AddSignalIfAllowed(
+                    AnalyzeConfluenceSignal(latest), canEnterTrend);
+                AddSignalIfAllowed(
+                    AnalyzeBollingerSignal(latest), canEnterTrend);
+
+                AddSignalIfAllowed(
+                    AnalyzeRSISignal(latest),
+                    hasEntryHistory && isRangingRegime);
+
+                AddSignalIfAllowed(
+                    AnalyzeBollingerReversionSignal(latest),
+                    hasEntryHistory && isRangingRegime);
+
+                if (data.Count >= 50 && hasBullishTrendMacro)
+                {
+                    var volumeBreakoutSignal =
+                        AnalyzeVolumeBreakoutSignal(data, latest);
+                    if (volumeBreakoutSignal != null)
+                        signals.Add(volumeBreakoutSignal);
+                }
+
+                if (hasEntryHistory && _configuration.GetValue<bool>(
+                        "TradingBot:MicroTargetMode:Enabled"))
+                {
+                    var microTargetSignal = AnalyzeMicroTargetSignal(latest);
+                    if (microTargetSignal != null)
+                        signals.Add(microTargetSignal);
+                }
             }
 
             var expiresAt = DateTime.UtcNow.AddMinutes(60);
@@ -158,6 +161,18 @@ namespace TradingBot.Services
             }
 
             return signals;
+
+            void AddSignalIfAllowed(Signal? signal, bool allowBuy)
+            {
+                if (signal == null)
+                    return;
+
+                if (signal.Type is SignalType.Sell or SignalType.StrongSell ||
+                    allowBuy)
+                {
+                    signals.Add(signal);
+                }
+            }
         }
 
         private static Signal? AnalyzeMicroTargetSignal(MarketData latest)
