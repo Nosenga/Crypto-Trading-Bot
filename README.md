@@ -1,139 +1,376 @@
 # ⚡ CryptoForge
 
+**Part of the TradeForge family.** CryptoForge is a self-hosted, long-only spot crypto trading bot for Binance, built in C# on ASP.NET Core 8. It watches BTC and ETH, runs rule-based strategies on 1-hour and 15-minute candles, and places orders with exchange-side OCO stop loss and take profit. A web dashboard shows equity, signals, open positions and exactly why the bot is or isn't trading.
+
 ![TradeForge Ecosystem](https://img.shields.io/badge/Ecosystem-TradeForge-blueviolet)
-![Status](https://img.shields.io/badge/status-production_ready-brightgreen)
+![Status](https://img.shields.io/badge/status-testnet_validation-yellow)
 ![C#](https://img.shields.io/badge/C%23-.NET_8-blue)
+![Tests](https://img.shields.io/badge/tests-170_passing-brightgreen)
 ![License](https://img.shields.io/badge/license-private-red)
 
-**CryptoForge** is the dedicated C#/.NET 8 execution engine powering the **Spot Crypto** division of the broader **TradeForge** ecosystem.
-
-While the main TradeForge platform handles multi-asset market analysis, Forex, and the React/FastAPI web interface, CryptoForge is a specialized, long-only spot trading bot designed for strict safety, mathematical accuracy, and institutional-grade risk management.
-
-It features a custom "Obsidian" cyberpunk UI, native Binance OCO (One-Cancels-the-Other) order management, automated network recovery, and a multi-timeframe intelligence engine.
-
-> *⚠️ **Disclaimer:** Live trading carries financial risk. Use Paper mode or Binance Spot Testnet while configuring and validating the system.*
+> ⚠️ **No profit is promised or assumed.** The goal is to protect capital first, then find out whether any strategy has a real edge after fees and slippage. Run Paper mode or Binance Spot Testnet first, and only risk money you can afford to lose.
 
 ---
 
 ## 📋 Table of Contents
-- [Key Features](#-key-features)
-- [Ecosystem Architecture](#-ecosystem-architecture)
-- [Technology Stack](#-technology-stack)
-- [How to Run](#-how-to-run)
-- [Modes of Operation](#-modes-of-operation)
-- [V2 Roadmap: The Agentic Era](#-v2-roadmap-the-agentic-era)
+
+- [What is CryptoForge?](#-what-is-cryptoforge)
+- [Features](#-features)
+- [Tech Stack](#️-tech-stack)
+- [Architecture](#️-architecture)
+- [Project Structure](#-project-structure)
+- [Getting Started](#-getting-started)
+- [Configuration & Secrets](#-configuration--secrets)
+- [Modes of Operation](#️-modes-of-operation)
+- [Endpoints](#-endpoints)
+- [Strategies](#-strategies)
+- [Current Status & Results](#-current-status--results)
+- [Roadmap](#️-roadmap)
+- [Security Notes](#-security-notes)
 
 ---
 
-## 🚀 Key Features
+## 🎯 What is CryptoForge?
 
-### 🧠 Multi-Timeframe Intelligence & Regime Detection
-*   **Market Regime Engine**: Uses ADX (Average Directional Index) to automatically detect if the market is "Trending" or "Ranging".
-*   **Auto-Switching Strategies**: Automatically pauses Mean-Reversion strategies during trends, and Trend-Following strategies during ranging markets.
-*   **1H Macro + 15m Micro**: Gates execution on the 1H trend (SMA50) but drops to the 15m chart for precise, faster entries.
+TradeForge is the main multi-asset platform. SignalForge generates forex signals you take by hand. CryptoForge is the one that **executes**: it trades Binance Spot on its own, inside hard safety limits.
 
-### 🛡️ Safety & Risk Management
-*   **Kill Switch & Shadow Mode**: Immediately halts trading or logs intended trades without sending orders to the exchange.
-*   **Daily Loss & Drawdown Limits**: Auto-disarms trading when configured equity thresholds are reached.
-*   **Race Condition Protection**: Database concurrency tokens and semaphore locking protect portfolio updates.
-*   **Native OCO Stops**: Places One-Cancels-the-Other orders directly on Binance for live positions.
-*   **Pending Order Resolver**: Reconciles "ghost trades" caused by uncertain network responses.
-*   **Price Drift Guard**: Rejects trades if the live price moves 0.5% away from the signal generation price.
+It:
 
-### 📊 Strategy Arsenal
-*   **Macro Trend Following**: MA Crossover, MACD Crossover.
-*   **Mean Reversion**: RSI Overbought/Oversold, Bollinger Band Reversion.
-*   **Confluence**: MACD + RSI agreement.
-*   **Micro-Target Scalper**: A dedicated 15m high-frequency mode that targets a strict 0.5% profit per trade, bypassing the macro trend filter.
+- **Streams** live BTCUSDT and ETHUSDT prices from Binance and pushes them to the dashboard over SignalR
+- **Detects** the market regime (trending or ranging) with ADX, and pauses strategies that don't fit
+- **Generates** signals from MA, RSI, MACD, Bollinger, confluence, volume-breakout and micro-target strategies
+- **Gates** entries on the 1H trend, a price drift check, the news sentiment veto, the daily trade cap and the kill switch
+- **Places** a market entry, then an OCO (stop loss + take profit) on Binance for every live position
+- **Reconciles** with the exchange on startup and refuses to trade if open positions can't be verified
+- **Records** every trade, signal, fill, equity snapshot and rejection reason in SQLite
 
-### 🎨 Obsidian UI
-*   Data-dense dark mode interface with animated canvas backgrounds.
-*   Real-time price updates via SignalR.
-*   **System Reasoning Panel**: Tells you exactly *why* the bot is or isn't trading.
-*   **News Sentiment Engine**: Parses CoinTelegraph RSS feeds and vetoes buys during highly bearish news.
+Built so the bot can watch the market and you only have to watch the bot.
 
 ---
 
-## 🏗️ Ecosystem Architecture
+## ✨ Features
 
-TradeForge is split into specialized engines:
-1.  **TradeForge Core (Python/React)**: Multi-asset scanning, Forex analysis, and the primary web dashboard.
-2.  **CryptoForge (C#/.NET 8)**: *This repository.* The high-performance execution engine for Binance Spot, built for strict type safety, Entity Framework, and high-concurrency execution.
+### 🧠 Signals & Market Regime
+- **Regime engine**: ADX decides "Trending" or "Ranging" every hour; mean-reversion strategies pause in trends and trend-followers pause in ranges
+- **Multi-timeframe**: 1H trend filter (SMA50) with 15m execution
+- **Signal expiry**: 15m signals expire at candle open + 30 minutes; 1H signals at generation + 60 minutes
+- **Deduplication**: one signal per strategy, symbol, candle and signal type
+- **News sentiment**: CoinTelegraph RSS is scored every 15 minutes, with an optional veto on buys during bearish news
+
+### 🛡️ Safety & Risk
+- **Kill switch** and **arm/disarm** from the Admin page; disarmed entries are recorded as `SHADOW_MODE` and never sent
+- **Daily loss limit** (3%) and **max drawdown** (10%) auto-disarm trading
+- **Price drift guard**: rejects a trade if the live price moved 0.5% from the signal price
+- **Pending-first orders**: trades are saved as `Pending` before hitting the exchange, so a dropped response can't create a ghost trade
+- **Native OCO protection**: quantity rounded down to the exchange step size, min-notional checked, emergency close if the OCO is refused
+- **Startup reconciliation gate**: fails closed if positions on Binance can't be verified; imported positions must be confirmed by the operator
+- **Concurrency**: `SemaphoreSlim` on trade paths and a `RowVersion` token on the portfolio
+- **Live gate**: real-money mode needs `LiveTradingAcknowledged` from user-secrets or an environment variable, never from `appsettings.json`
+
+### 🖥️ Dashboard (TradeForge theme)
+- **Overview**: equity, unrealized P&L, win rate, equity chart (1W / 1M / ALL), live prices, active signals with confidence bars
+- **System Reasoning**: why the bot is or isn't trading, plus the last 3 signals and whether they executed
+- **Strategies**: pause, activate, create and delete strategies
+- **Backtests**: run a strategy over a date range and see return, win rate, drawdown and Sharpe
+- **Trading & History**: manual orders, position sizer, open positions with close/verify buttons, last 20 trades
+- **Admin**: safety status, arm/disarm, kill switch
+- **Mode strip** on every page shows PAPER, TESTNET or LIVE; `Ctrl K` opens a page switcher
+
+### 🧪 Tests
+- **170 xUnit tests** covering order recovery, OCO safety, quantity rounding, fees, concurrency, daily caps and pauses, regime flips, signal expiry, migrations, news veto and dashboard reasoning
 
 ---
 
-## 🛠️ Technology Stack
-*   **Backend**: C#, .NET 8, ASP.NET Core MVC
-*   **Database**: SQLite via Entity Framework Core
-*   **Exchange API**: Binance.Net (Testnet and Mainnet support)
-*   **Frontend**: HTML5, Custom Obsidian CSS, Vanilla JS, Chart.js
-*   **Testing**: xUnit (60+ tests covering order recovery, concurrency, culture parsing, indicators, and strategy logic)
+## 🛠️ Tech Stack
+
+| Technology | Purpose |
+|------------|---------|
+| **C# / .NET 8** | Core language and runtime |
+| **ASP.NET Core MVC + Razor** | Web app, server-rendered pages |
+| **Entity Framework Core 8 + SQLite** | Trades, signals, strategies, portfolio, equity (WAL mode) |
+| **Binance.Net 8.6** | Binance Spot REST + market data (Testnet and Mainnet) |
+| **SignalR** | Live price updates to the browser |
+| **Cookie auth + BCrypt** | Single admin login |
+| **TradeForge theme (plain CSS)** | `tradeforge.css` over Bootstrap 5.3: glass cards, blue→purple gradient, Inter + Space Mono |
+| **Vanilla JS** | Equity chart (SVG), command palette, decorative candle background |
+| **xUnit** | Test suite |
 
 ---
 
-## 🚦 How to Run
+## 🏗️ Architecture
 
-1. **Clone the repository**:
-   ```sh
-   git clone https://github.com/Nosenga/CryptoForge.git
-   cd CryptoForge
-   ```
+```
+┌──────────────────────────────────────────────────────────────┐
+│              RAZOR UI  (Views/ + wwwroot/css, js)             │
+│  Overview | Strategies | Backtests | Trading | Admin          │
+└──────────────┬──────────────────────────────▲────────────────┘
+               │ HTTP (cookie auth)           │ SignalR /tradingHub
+               ▼                              │ "MarketUpdate"
+┌──────────────────────────────────────────────────────────────┐
+│                 ASP.NET CORE 8 (Program.cs)                  │
+│                                                              │
+│  ┌────────────────┐  ┌──────────────────┐  ┌──────────────┐  │
+│  │ LivePrice      │─▶│ SignalService    │─▶│ TradingBot   │  │
+│  │ Service (5 s)  │  │ strategies, MTF, │  │ Service      │  │
+│  └────────────────┘  │ dedupe, expiry   │  │ gates, OCO,  │  │
+│                      └──────────────────┘  │ pending-first│  │
+│  ┌────────────────┐  ┌──────────────────┐  └──────┬───────┘  │
+│  │ RegimeManager  │  │ Safety Service   │         │          │
+│  │ (ADX, hourly)  │  │ kill switch, arm │         │          │
+│  ├────────────────┤  ├──────────────────┤  ┌──────▼───────┐  │
+│  │ NewsWorker     │  │ Reconciliation   │  │ IBroker      │  │
+│  │ (RSS, 15 min)  │  │ Gate + retry     │  │ Binance or   │  │
+│  ├────────────────┤  └──────────────────┘  │ Paper broker │  │
+│  │ StopLoss       │                        └──────┬───────┘  │
+│  │ Monitor (5 s)  │                               │          │
+│  └────────────────┘                               │          │
+└────────────────┬──────────────────────────────────┼──────────┘
+                 ▼                                  ▼
+          ┌──────────────┐                ┌──────────────────┐
+          │ SQLite       │                │ Binance Spot     │
+          │ tradingbot.db│                │ Testnet/Mainnet  │
+          └──────────────┘                └──────────────────┘
+```
 
-2. **Configure the application**:
-- Copy `appsettings.example.json` to `appsettings.json`.
-- Store API credentials and the admin password hash in .NET user-secrets.
+---
 
-3. **Initialize user-secrets**:
-   ```sh
-   dotnet user-secrets init
-   dotnet user-secrets set "TradingBot:Binance:ApiKey" "<testnet-api-key>"
-   dotnet user-secrets set "TradingBot:Binance:ApiSecret" "<testnet-api-secret>"
-   dotnet user-secrets set "Admin:PasswordHash" "<bcrypt-hash>"
-   ```
+## 📂 Project Structure
 
-4. **Apply database migrations**:
-   ```sh
-   dotnet ef database update
-   ```
+```
+Trading_Bot_Website/
+├── Program.cs                 # DI, live gate, startup reconciliation, pipeline
+├── Controllers/               # Account, Admin, Backtest, Dashboard, Strategy, Trading
+├── Core/Interfaces/           # IBrokerClient, IPriceFeed
+├── Data/AppDbContext.cs       # EF Core model + seed (portfolio, strategies)
+├── Hubs/TradingHub.cs         # SignalR hub (/tradingHub)
+├── Migrations/                # EF Core migrations
+├── Models/                    # Trade, Signal, Strategy, Portfolio, MarketData, ...
+├── Services/
+│   ├── TradingBotService.cs   # Entry/exit flow, gates, OCO, pending resolver
+│   ├── SignalService.cs       # Strategy signals, MTF filter, expiry
+│   ├── BinanceBroker.cs       # Binance orders, OCO, step size, backoff
+│   ├── PaperBroker.cs         # Simulated fills on real prices
+│   ├── MarketDataService.cs   # Candles + indicators (SMA, RSI, MACD, BB, ATR, ADX)
+│   ├── BacktestService.cs     # Historical simulation
+│   ├── ReconciliationGate.cs  # Fail-closed startup check + retry worker
+│   ├── LivePriceService.cs    # Price stream → SignalR
+│   ├── RegimeManagerWorker.cs # ADX regime + strategy auto-pause
+│   ├── NewsService/Worker.cs  # CoinTelegraph RSS sentiment
+│   ├── StopLossMonitorWorker.cs
+│   └── SafetyService.cs       # In-memory kill switch / armed state
+├── ViewModels/
+├── Views/                     # Razor pages + Shared/_Layout.cshtml
+├── wwwroot/
+│   ├── css/obsidian.css       # Base layout (grid, panels, palette, toast)
+│   ├── css/tradeforge.css     # TradeForge theme layer (loaded last)
+│   ├── js/obsidian.js         # Background canvas, SignalR prices, Ctrl K palette
+│   ├── js/dashboard.js        # Equity chart
+│   └── logo.svg
+├── Tools/PasswordHasher.cs    # BCrypt hash helper for the admin password
+├── Trading_Bot_Website.Tests/ # xUnit tests
+├── appsettings.example.json
+├── RELEASE_NOTES.md           # Test totals, runbook, soak-run log
+└── README.md
+```
 
-5. **Run the application**:
-   ```sh
-   dotnet run
-   ```
+---
 
-6. **Access the UI** at [http://localhost:5021](http://localhost:5021/).
+## 🚀 Getting Started
+
+### Prerequisites
+
+- **.NET 8 SDK** (Windows)
+- **EF Core tools**: `dotnet tool install --global dotnet-ef`
+- A **Binance Spot Testnet** API key: https://testnet.binance.vision/
+
+### Setup (Windows PowerShell)
+
+```powershell
+git clone https://github.com/Nosenga/CryptoForge.git
+cd CryptoForge
+
+# Config (appsettings.json is gitignored)
+copy appsettings.example.json appsettings.json
+
+# Secrets live in user-secrets, never in the repo
+dotnet user-secrets set "TradingBot:Binance:ApiKey" "<testnet-api-key>"
+dotnet user-secrets set "TradingBot:Binance:ApiSecret" "<testnet-api-secret>"
+dotnet user-secrets set "Admin:PasswordHash" "<bcrypt-hash>"
+
+# Database (back up tradingbot.db first if you already have one)
+dotnet ef database update
+
+# Run, appending to the log so restarts don't erase it
+dotnet run >> bot_run.log
+```
+
+Open **http://localhost:5021** and sign in as `admin`.
+
+> The app refuses to start without `Admin:PasswordHash`. Make one with `TradingBot.Tools.PasswordHasher.Hash("your-password")`.
+
+### Run the tests
+
+```powershell
+dotnet test Trading_Bot_Website.Tests\Trading_Bot_Website.Tests.csproj --no-restore
+```
+
+---
+
+## 🔧 Configuration & Secrets
+
+### `appsettings.json` (copy of `appsettings.example.json`)
+
+```jsonc
+"TradingBot": {
+  "Mode": "Paper",                     // Paper | Live
+  "AllowedSymbols": [ "BTCUSDT", "ETHUSDT" ],
+  "News": { "EnforceVeto": false },
+  "Safety": {
+    "KillSwitch": false,
+    "RefuseLiveIfNotAcknowledged": true,
+    "LiveTradingAcknowledged": false    // keep false here; see below
+  },
+  "RiskManagement": { "DailyLossLimitPercent": 3.0, "MaxDrawdownLimitPercent": 10.0 },
+  "MicroTargetMode": { "Enabled": true, "TargetProfitPercent": 0.5, "MaxDailyTrades": 5 },
+  "Binance": { "EnableLiveOrders": false, "UseTestnet": true },
+  "MaxOpenPositions": 10,
+  "DefaultStopLossPercent": 2.0,
+  "DefaultTakeProfitPercent": 5.0,
+  "RiskPerTradePercent": 1.0,
+  "MaxPositionSize": 1000
+}
+```
+
+### User-secrets / environment variables
+
+| Key | Where | Purpose |
+|-----|-------|---------|
+| `TradingBot:Binance:ApiKey` | user-secrets | Binance API key |
+| `TradingBot:Binance:ApiSecret` | user-secrets | Binance API secret |
+| `Admin:PasswordHash` | user-secrets | BCrypt hash of the admin password (required) |
+| `TradingBot__Safety__LiveTradingAcknowledged` | env var or user-secrets | Must be `true` for Live mode to start |
 
 ---
 
 ## ⚙️ Modes of Operation
 
-- `"Mode": "Paper"`: Simulates fills using real Binance market prices.
-- `"Mode": "Live"`, `"UseTestnet": true`: Sends orders to Binance Spot Testnet (Fake coins).
-- `"Mode": "Live"`, `"UseTestnet": false`: Routes orders to Binance Mainnet. **This trades real money.**
+| Mode | Settings | What happens |
+|------|----------|--------------|
+| **Paper** | `Mode: Paper` | Simulated fills on real Binance prices |
+| **Testnet** | `Mode: Live`, `UseTestnet: true` | Real API calls with fake coins. Tests API behaviour, **not** strategy profit (testnet prices are synthetic) |
+| **Mainnet** | `Mode: Live`, `UseTestnet: false`, `EnableLiveOrders: true` + acknowledgement | **Real money** |
+
+> **Arming does not survive a restart.** Every start is disarmed, and entries are recorded as `SHADOW_MODE` until you re-arm on the Admin page.
 
 ---
 
-## 🗺️ V2 Roadmap: The Agentic Era
-V2 transforms CryptoForge from a rule-based system into an **Agentic Trading Platform** powered by AI.
+## 📡 Endpoints
 
-### 1. The AI Agent Architecture
+All pages except login need the admin cookie. Every POST is antiforgery-validated.
 
-- **The Analyst Agent**: Uses an LLM to read news articles and assign a volatility-weighted confidence score.
-- **The Risk Agent**: Constantly monitors portfolio correlation and macro-market conditions, capable of triggering the Kill Switch autonomously.
-- **The Executor Agent**: Optimizes order execution by splitting large trades into limit orders to minimize slippage.
+### Pages
 
-### 2. Exchange-Side Trailing Stops
-Dynamically Cancel and Replace the actual OCO orders on Binance as the price moves, ensuring profits are protected even if the bot goes offline.
+| Method | Route | Description |
+|--------|-------|-------------|
+| GET | `/` or `/Dashboard` | Overview |
+| GET | `/Strategy` | Strategy list |
+| GET/POST | `/Strategy/Create` | New strategy |
+| POST | `/Strategy/ToggleStatus` | Pause / activate (`id`) |
+| POST | `/Strategy/Delete` | Delete (`id`) |
+| GET | `/Strategy/Details/{id}` | Strategy details |
+| GET | `/Backtest` | Backtest form + history |
+| POST | `/Backtest/Run` | Run a backtest |
+| GET | `/Backtest/Results/{id}` | Backtest results |
+| GET | `/Trading` | Order form, open positions, history |
+| POST | `/Trading/Execute` | Place a manual order |
+| POST | `/Trading/CloseTrade` | Close a position (`id`) |
+| POST | `/Trading/VerifyImport` | Confirm an imported position's entry price |
+| GET | `/Trading/GetPrice?symbol=BTCUSDT` | Latest price (JSON) |
 
-### 3. Telegram Alerts & Remote Control
+### Admin & Account
 
-- Real-time notifications for trade executions and risk limits.
-- Interactive commands: `/arm`, `/disarm`, `/status`.
+| Method | Route | Description |
+|--------|-------|-------------|
+| GET | `/Admin` | Safety status |
+| POST | `/Admin/Arm` · `/Admin/Disarm` | Arm or disarm trading |
+| POST | `/Admin/Activate` · `/Admin/Deactivate` | Kill switch on / off |
+| GET/POST | `/Account/Login` | Sign in |
+| POST | `/Account/Logout` | Sign out |
 
-### 4. Advanced Backtesting
+### SignalR — `/tradingHub` (authenticated)
 
-- Implement Walk-Forward Analysis to prevent overfitting.
-- Run Monte Carlo simulations for randomized historical price paths.
+| Direction | Name | Description |
+|-----------|------|-------------|
+| Server → client | `MarketUpdate` | `{ "BTCUSDT": 48688.94, ... }` every few seconds |
+| Client → server | `SubscribeSymbol(symbol)` / `UnsubscribeSymbol(symbol)` | Allowed symbols only |
+| Client → server | `GetLatestPrice(symbol)` | Replies with `PriceUpdate` |
 
 ---
-*Built with passion, deep-seeking, and a lot of coffee. We ball.* 🏀🚀
+
+## 📈 Strategies
+
+| Strategy | Type | Idea |
+|----------|------|------|
+| MA Crossover 20/50 | Trend | Fast MA crosses the slow MA |
+| MACD Crossover | Trend | MACD crosses its signal line |
+| RSI Overbought/Oversold | Mean reversion | Buy oversold RSI |
+| Bollinger Reversion | Mean reversion | Buy a close back inside the lower band |
+| Confluence Swing | Confluence | MACD and RSI agree |
+| Volume Breakout | Momentum | Breakout on above-average volume |
+| Micro-Target Scalper | Scalp (15m) | Targets +0.5% net of fees: `(1 + fee) × (1 + target) / (1 − fee)` |
+
+Long-only: a "sell" signal closes a position, it never opens a short.
+
+---
+
+## 🧪 Current Status & Results
+
+Honest numbers only:
+
+- **Tests:** 170 passed, 0 failed, 0 skipped (2026-12-10, `dotnet test`, .NET 8.0.20).
+- **Audit:** items 1 to 5, P3, P4, P5, P6 and the startup reconciliation gate are done.
+- **Testnet soak run (started 2026-12-10):** only Micro-Target Scalper is enabled. The first Testnet trade (#6) lost about $0.20, mostly fees, and exposed the OCO rounding bug that Item P6 fixed. Testnet verification of P6 is still outstanding.
+- **Strategy edge:** **not proven yet.** No strategy has a measured profit on real exchange data. Earlier shadow-mode trades (#1 to #5) were simulated and are excluded.
+
+See [`RELEASE_NOTES.md`](RELEASE_NOTES.md) for the full run log.
+
+---
+
+## 🗺️ Roadmap
+
+```
+[x] Phase 1: Core bot — Binance Spot, Paper/Live brokers, SQLite, MVC dashboard
+[x] Phase 2: Strategies — MA, RSI, MACD, Bollinger, Confluence, Volume, Micro-Target
+[x] Phase 3: Regime engine — ADX trend/range detection + strategy auto-pause
+[x] Phase 4: Safety — kill switch, daily loss, drawdown, drift guard, live gate
+[x] Phase 5: Exchange safety — pending-first orders, native OCO, reconciliation gate
+[x] Phase 6: Audit fixes — concurrency, fees, signal expiry, OCO rounding (P6)
+[x] Phase 7: TradeForge look — dashboard restyled with the shared theme
+[ ] Phase 8: Testnet soak — verify P6 on Testnet, 24 h clean run
+[ ] Phase 9: Evidence — walk-forward backtests on real data before any mainnet money
+[ ] Phase 10: Exchange-side trailing stops — cancel/replace OCO as price moves
+[ ] Phase 11: Telegram alerts + /arm, /disarm, /status
+[ ] Phase 12: AI agents — LLM news analyst, risk agent, smarter execution
+[ ] Phase 13: TradeForge integration + Docker / cloud deployment
+```
+
+---
+
+## 🔒 Security Notes
+
+- `appsettings.json`, `tradingbot.db` and logs are gitignored
+- API keys and the admin hash live in .NET user-secrets, never in the repo
+- Live trading needs an acknowledgement from user-secrets or an environment variable; `appsettings.json` can't enable it
+- Single admin account, BCrypt password, HttpOnly secure cookie, antiforgery on every POST
+- `AllowedHosts` is localhost only. Don't expose it to the internet without HTTPS and stronger auth
+- Back up `tradingbot.db` before any migration
+
+---
+
+## 📝 License
+
+Private - Personal Project
+
+---
+
+### Built because I am way to lazy to be physically analyzing the market all the GAWD DAMN TIME ✌️🫩 by Godfrey Nosenga

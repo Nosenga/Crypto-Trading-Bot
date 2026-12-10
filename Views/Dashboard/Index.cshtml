@@ -86,6 +86,7 @@
             <h3>Active Signals</h3>
             <span class="mu">@Model.ActiveSignals.Count</span>
         </header>
+        <div class="bd">
             @if (Model.ActiveSignals.Any())
             {
                 @foreach (var signal in Model.ActiveSignals.Take(8))
@@ -100,7 +101,7 @@
                             <div style="min-width: 80px;">
                                 <small class="text-muted">Confidence</small>
                                 <div class="bar">
-                                    <i style="height:100%;background:@(signal.Confidence > 70 ? "var(--up)" : signal.Confidence > 50 ? "#f5c451" : "var(--dn)");width:@signal.Confidence%;"></i>
+                                    <i style="height:100%;background:@(signal.Confidence > 70 ? "linear-gradient(90deg,#00e676,#00b85c)" : signal.Confidence > 50 ? "linear-gradient(90deg,#fbbf24,#f97316)" : "linear-gradient(90deg,#ff3d57,#d12c42)");width:@signal.Confidence%;"></i>
                                          </div>
                                 <small>@signal.Confidence.ToString("F0")%</small>
                             </div>
@@ -232,7 +233,6 @@
                 </table>
             </div>
         </div>
-    </div>
 </div>
 
 @section Scripts {

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100%" height="100%">
-  <!-- Background: Obsidian Dark -->
-  <rect width="100" height="100" rx="22" fill="#0a0a0b"/>
+  <!-- Background: TradeForge near-black -->
+  <rect width="100" height="100" rx="22" fill="#0b0b0c"/>
   
   <!-- Glowing Border -->
   <rect x="2" y="2" width="96" height="96" rx="20" fill="none" stroke="url(#borderGradient)" stroke-width="2" opacity="0.8"/>
@@ -8,29 +8,29 @@
   <defs>
     <!-- TradeForge Blue to Purple Gradient -->
     <linearGradient id="borderGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#8b9bff" />
-      <stop offset="100%" stop-color="#3ecf8e" />
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#8b5cf6" />
     </linearGradient>
     <linearGradient id="candleGradient" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#8b9bff" />
-      <stop offset="100%" stop-color="#3ecf8e" />
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#8b5cf6" />
     </linearGradient>
   </defs>
 
   <!-- The "Bot" Candlestick -->
   <!-- Wick (Top) -->
-  <line x1="50" y1="20" x2="50" y2="35" stroke="#8b9bff" stroke-width="4" stroke-linecap="round" />
+  <line x1="50" y1="20" x2="50" y2="35" stroke="#3b82f6" stroke-width="4" stroke-linecap="round" />
   
   <!-- Body -->
   <rect x="32" y="35" width="36" height="35" rx="6" fill="url(#candleGradient)" />
   
   <!-- Wick (Bottom) -->
-  <line x1="50" y1="70" x2="50" y2="85" stroke="#3ecf8e" stroke-width="4" stroke-linecap="round" />
+  <line x1="50" y1="70" x2="50" y2="85" stroke="#8b5cf6" stroke-width="4" stroke-linecap="round" />
   
   <!-- Bot Eyes / Circuit Nodes -->
-  <circle cx="42" cy="52" r="4" fill="#0a0a0b" />
-  <circle cx="58" cy="52" r="4" fill="#0a0a0b" />
+  <circle cx="42" cy="52" r="4" fill="#0b0b0c" />
+  <circle cx="58" cy="52" r="4" fill="#0b0b0c" />
   
   <!-- Subtle Glow -->
-  <circle cx="50" cy="52" r="15" fill="#8b9bff" opacity="0.1" filter="blur(4px)" />
+  <circle cx="50" cy="52" r="15" fill="#3b82f6" opacity="0.1" filter="blur(4px)" />
 </svg>

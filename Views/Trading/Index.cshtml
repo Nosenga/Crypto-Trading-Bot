@@ -8,15 +8,12 @@
     var tradeHistory = ViewBag.TradeHistory as List<TradingBot.Models.Trade>;
 }
 
-<div class="grid trading-grid">
+<div class="grid trading-grid" id="tradingPage"
+     data-balance="@Model.AccountBalance.ToString(System.Globalization.CultureInfo.InvariantCulture)">
     <div style="grid-column: 1 / -1; display:flex; justify-content:space-between; align-items:center; margin-bottom: 12px;">
-        <div>
-            <h3 style="font-size:14px; letter-spacing:.09em; text-transform:uppercase; color:var(--mu); font-weight:600;">
-                <i class="fas fa-bolt"></i> Execute Trades
-            </h3>
-            <p style="font-size:11px; color:var(--mu); text-transform:uppercase; letter-spacing:.06em;">
-                Manual and automated trading
-            </p>
+        <div class="page-head">
+            <h1><i class="fas fa-bolt"></i> Execute Trades</h1>
+            <p>Manual and automated trading</p>
         </div>
         <div class="mini">
             <span>Balance</span>
@@ -89,6 +86,7 @@
             <div class="mini">
                 <span>Suggested Position Size</span>
                 <b id="positionSize">$0.00</b>
+                <small class="mu" id="positionQty">0 units at current price</small>
             </div>
         </div>
     </div>
@@ -188,7 +186,6 @@
                 </table>
             </div>
         </div>
-    </div>
 
     <!-- Trade History -->
     <div class="p p-pos">
@@ -239,7 +236,6 @@
                 </table>
             </div>
         </div>
-    </div>
 </div>
 
 @section Scripts {

@@ -47,8 +47,9 @@
         </div>
     </div>
 
-    <h3>Controls</h3>
-
+    <div class="p">
+        <header><h3>Controls</h3></header>
+        <div class="bd admin-controls">
     <form method="post" asp-action="Arm">
         <button type="submit" class="btn btn-success">
             <i class="fas fa-play"></i> Arm Trading
@@ -73,7 +74,8 @@
         </button>
     </form>
 
-    <hr />
+        </div>
+    </div>
 
     <a asp-controller="Dashboard" asp-action="Index" class="btn btn-link">
         <i class="fas fa-chart-line"></i> Return to Dashboard

@@ -67,3 +67,8 @@ The infrastructure is now stable, secure, and fast. V2 will focus on transformin
 - **Changes:** post-fee quantity rounded down to the exchange step on entry and in pending reconciliation; leftover recorded as `DUST_QTY=` in `Notes`; `TotalValue` is now the cost of the tracked quantity, so base-asset fees count once; OCO skipped and trade flagged when below min notional; a successful emergency close records `OCO_FAILED; emergency closed: <reason>`. New `IBrokerClient.MeetsMinNotionalAsync`.
 - **Tests:** 10 new in `QuantityRoundingTests.cs`; 2 `TotalValue` expectations in `PendingTradeTests.cs` updated to the new cost-basis rule.
 - **Test run (2026-12-10, operator machine, `dotnet test`, .NET 8.0.20):** total 170, passed 170, failed 0, skipped 0.
+
+### UI: TradeForge theme and trading.js (2026-12-10)
+- **Changes:** front end only. New `wwwroot/css/tradeforge.css` theme; Razor layout fixes; confirmation before deleting a strategy; restored `wwwroot/js/trading.js` (price from `GET /Trading/GetPrice` on load, on symbol change and every 5 s; position sizer: quantity = risk amount / stop-loss distance). README rewritten. No C# service, order, OCO or fee logic changed.
+- **Build:** `dotnet build`, 0 warnings, 0 errors.
+- **Test run (2026-12-10, operator machine, `dotnet test --no-restore`, .NET 8):** total 170, passed 170, failed 0, skipped 0.

@@ -14,23 +14,23 @@ for(const k of vis){a=Math.min(a,k.l);b=Math.max(b,k.h);vm=Math.max(vm,k.v)}
 const mid=(a+b)/2,mr=mid*.0004;if(b-a<mr){a=mid-mr/2;b=mid+mr/2}
 if(!lo){lo=a;hi=b}else{lo+=(a-lo)*.06;hi+=(b-hi)*.06}
 const y=v=>H*.1+(1-(v-lo)/(hi-lo))*H*.72,X=j=>R-(j*STEP+off)*D;
-x.setLineDash([2*D,6*D]);x.lineWidth=D;x.strokeStyle='rgba(255,255,255,.28)';x.fillStyle='rgba(255,255,255,.7)';x.font=(10*D)+'px "JetBrains Mono",monospace';x.textAlign='right';
+x.setLineDash([2*D,6*D]);x.lineWidth=D;x.strokeStyle='rgba(31,31,46,.9)';x.fillStyle='rgba(100,116,139,.8)';x.font=(10*D)+'px "Space Mono",monospace';x.textAlign='right';
 const st=nice((hi-lo)/5);for(let p=Math.ceil(lo/st)*st;p<hi;p+=st){const yy=y(p);x.beginPath();x.moveTo(0,yy);x.lineTo(W,yy);x.stroke();x.fillText(p.toLocaleString(undefined,{maximumFractionDigits:2}),W-6*D,yy-3*D)}
 for(let j=0;j<n;j++){const xx=X(j);if(xx<0)break;if((seq-1-j)%10===0){x.beginPath();x.moveTo(xx,0);x.lineTo(xx,H);x.stroke()}}
 x.setLineDash([]);
-for(let j=0;j<n;j++){const k=cs[n-1-j],xx=X(j);if(xx<-CW*D)break;const vh=k.v/vm*H*.12;x.fillStyle=k.c>=k.o?'rgba(255,255,255,.5)':'rgba(255,255,255,.2)';x.fillRect(xx-CW*D/2,H-vh-8*D,CW*D,vh)}
-x.strokeStyle='#fff';
+for(let j=0;j<n;j++){const k=cs[n-1-j],xx=X(j);if(xx<-CW*D)break;const vh=k.v/vm*H*.12;x.fillStyle=k.c>=k.o?'rgba(0,230,118,.35)':'rgba(255,61,87,.25)';x.fillRect(xx-CW*D/2,H-vh-8*D,CW*D,vh)}
+x.strokeStyle='#64748b';
 for(let j=0;j<n;j++){const k=cs[n-1-j],xx=X(j);if(xx<-CW*D)break;const up=k.c>=k.o,t=y(Math.max(k.o,k.c)),h=Math.max(D,Math.abs(y(k.o)-y(k.c)));
-x.beginPath();x.moveTo(xx,y(k.h));x.lineTo(xx,y(k.l));x.stroke();x.fillStyle=up?'#fff':'#000';x.fillRect(xx-CW*D/2,t,CW*D,h);if(!up)x.strokeRect(xx-CW*D/2,t,CW*D,h)}
-x3.clearRect(0,0,W,H);const nn=cs.length;marks=marks.filter(m=>X(seq-1-m.s)>-20*D);x3.textAlign='center';x3.font='600 '+9*D+'px "JetBrains Mono",monospace';
-for(const m of marks){const j=seq-1-m.s,k=cs[nn-1-j];if(!k)continue;const xx=X(j),by=m.t==='buy',col=by?'#3ecf8e':m.t==='stop'?'#ff5c5c':'#fff',yy=by?y(k.l)+16*D:y(k.h)-16*D;
+x.beginPath();x.moveTo(xx,y(k.h));x.lineTo(xx,y(k.l));x.stroke();x.fillStyle=up?'#00e676':'#ff3d57';x.fillRect(xx-CW*D/2,t,CW*D,h);if(!up)x.strokeRect(xx-CW*D/2,t,CW*D,h)}
+x3.clearRect(0,0,W,H);const nn=cs.length;marks=marks.filter(m=>X(seq-1-m.s)>-20*D);x3.textAlign='center';x3.font='600 '+9*D+'px "Space Mono",monospace';
+for(const m of marks){const j=seq-1-m.s,k=cs[nn-1-j];if(!k)continue;const xx=X(j),by=m.t==='buy',col=by?'#00e676':m.t==='stop'?'#ff3d57':'#fff',yy=by?y(k.l)+16*D:y(k.h)-16*D;
 x3.fillStyle=x3.strokeStyle=col;x3.lineWidth=2*D;x3.beginPath();
 if(m.t==='stop'){x3.moveTo(xx-5*D,yy-5*D);x3.lineTo(xx+5*D,yy+5*D);x3.moveTo(xx+5*D,yy-5*D);x3.lineTo(xx-5*D,yy+5*D);x3.stroke()}
 else if(by){x3.moveTo(xx,yy-6*D);x3.lineTo(xx-6*D,yy+5*D);x3.lineTo(xx+6*D,yy+5*D);x3.fill()}
 else{x3.moveTo(xx,yy+6*D);x3.lineTo(xx-6*D,yy-5*D);x3.lineTo(xx+6*D,yy-5*D);x3.fill()}
 x3.fillText(m.t==='buy'?'BUY':m.t==='stop'?'STOP':'EXIT',xx,by?yy+18*D:yy-10*D)}}
-function draw2(){x2.clearRect(0,0,W,H);const y=v=>H*(.85-(v-60)/90*.7);x2.strokeStyle='#fff';x2.lineWidth=2*D;
-bs.forEach((k,i)=>{const xx=(i*40-o2+20)*D,t=y(Math.max(k.o,k.c)),h=Math.max(2*D,Math.abs(y(k.o)-y(k.c)));x2.beginPath();x2.moveTo(xx,y(k.h));x2.lineTo(xx,y(k.l));x2.stroke();x2.fillStyle=k.c>=k.o?'#fff':'#000';x2.fillRect(xx-13*D,t,26*D,h);x2.strokeRect(xx-13*D,t,26*D,h)})}
+function draw2(){x2.clearRect(0,0,W,H);const y=v=>H*(.85-(v-60)/90*.7);x2.strokeStyle='#3b82f6';x2.lineWidth=2*D;
+bs.forEach((k,i)=>{const xx=(i*40-o2+20)*D,t=y(Math.max(k.o,k.c)),h=Math.max(2*D,Math.abs(y(k.o)-y(k.c)));x2.beginPath();x2.moveTo(xx,y(k.h));x2.lineTo(xx,y(k.l));x2.stroke();x2.fillStyle=k.c>=k.o?'#8b5cf6':'#0b0b0c';x2.fillRect(xx-13*D,t,26*D,h);x2.strokeRect(xx-13*D,t,26*D,h)})}
 function loop(t){const dt=Math.min((t-(last||t))/1000,.05);last=t;off=Math.min(off+STEP*dt,STEP*1.6);o2+=6*dt;if(o2>=40){o2-=40;bs.shift();fill2()}
 if(simOn&&cs.length&&(jt+=dt)>.14){jt=0;const k=cs[cs.length-1];k.c+=(rnd()-.5)*k.o*.0004;k.h=Math.max(k.h,k.c);k.l=Math.min(k.l,k.c)}
 draw();draw2();requestAnimationFrame(loop)}

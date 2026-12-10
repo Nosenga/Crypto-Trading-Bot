@@ -9,15 +9,11 @@
     <!-- Actions -->
     <div style="grid-column: 1 / -1; margin-bottom: 16px;">
         <div style="display:flex;justify-content:space-between;align-items:center">
-            <div>
-                <h3 style="font-size:14px; letter-spacing:.09em; text-transform:uppercase; color:var(--mu); font-weight:600">
-                    ♟️ Trading Strategies
-                </h3>
-                <p style="font-size:11px; color:var(--mu); text-transform:uppercase; letter-spacing:.06em">
-                    Manage automated strategies
-                </p>
+            <div class="page-head">
+                <h1>♟️ Trading Strategies</h1>
+                <p>Manage automated strategies</p>
             </div>
-            <a asp-action="Create" class="x2">
+            <a asp-action="Create" class="btn btn-primary">
                 <i class="fas fa-plus"></i> New Strategy
             </a>
         </div>
@@ -62,7 +58,7 @@
                         </form>
                         <form asp-action="Delete" method="post">
                             <input type="hidden" name="id" value="@strategy.Id" />
-                            <button type="submit" class="x2" onclick="return confirm('Delete strategy?)">
+                            <button type="submit" class="x2" onclick="return confirm('Delete strategy?')">
                                 <i class="fas fa-trash"></i>
                             </button>
                         </form>

@@ -6,21 +6,25 @@
 }
 
 <div id="login" class="ov">
-    <div class="box">
-        <h2 style="font-weight: 700; letter-spacing:.09em; text-transform:uppercase; color:var(--mu); font-size:20px; margin-bottom:24px">CryptoForge</h2>
-        
+    <div class="box login-card">
+        <div class="login-logo">
+            <img src="~/logo.svg" alt="CryptoForge logo" />
+            <h2>Crypto<span class="gradient-text">Forge</span></h2>
+        </div>
+        <p class="login-sub">Sign in to the operator console</p>
+
         <form method="post" asp-controller="Account" asp-action="Login">
             <div style="margin-bottom:16px">
-                <label style="display:block;font-size:11px;color:var(--mu);text-transform:uppercase;letter-spacing:.06em;margin-bottom:9px">Username</label>
-                <input style="background:transparent;border:1px solid var(--bd);color:var(--tx);padding:7px 9px;font:13px var(--mono)" asp-for="Username" required />
+                <label asp-for="Username">Username</label>
+                <input asp-for="Username" autocomplete="username" required />
             </div>
             
             <div style="margin-bottom:16px">
-                <label style="display:block;font-size:11px;color:var(--mu);text-transform:uppercase;letter-spacing:.06em;margin-bottom:9px">Password</label>
-                <input style="background:transparent;border:1px solid var(--bd);color:var(--tx);padding:7px 9px;font:13px var(--mono)" asp-for="Password" type="password" required />
+                <label asp-for="Password">Password</label>
+                <input asp-for="Password" type="password" autocomplete="current-password" required />
             </div>
             
-            <button type="submit" style="width:100%;padding:9px;background:var(--dn);color:#fff;border:0;font:700 12px var(--mono);letter-spacing:.1em;cursor;margin-top:14px">
+            <button type="submit" class="go">
                 <i class="fas fa-sign-in me-2"></i> Login
             </button>
         </form>
