@@ -13,3 +13,6 @@ tradingbot.db
 temp_vars.txt
 temp_vars.txt
 item4-migrations.sql
+ITEM_P6.diff
+ITEM_P6_OCO_QUANTITY_ROUNDING.md
+CLAUDE.md

@@ -84,10 +84,21 @@ internal static class TradingBotTestHelper
         public string? LastLookupClientOrderId { get; private set; }
         public Exception? OrderLookupException { get; init; }
         public Func<Task>? BeforeMarketOrder { get; init; }
+        // Null keeps quantities unchanged; set it to mimic the LOT_SIZE step.
+        public decimal? QuantityStepSize { get; init; }
+        public decimal MinNotional { get; init; }
+        public Exception? OcoException { get; init; }
+        public int OcoCalls { get; private set; }
+        public decimal? LastOcoQuantity { get; private set; }
 
         public Task InitializeAsync(IEnumerable<string> symbols) => Task.CompletedTask;
         public Task<decimal> NormalizeQuantityAsync(string symbol, decimal quantity) =>
-            Task.FromResult(quantity);
+            Task.FromResult(QuantityStepSize is > 0m
+                ? Math.Floor(quantity / QuantityStepSize.Value) * QuantityStepSize.Value
+                : quantity);
+        public Task<bool> MeetsMinNotionalAsync(
+            string symbol, decimal quantity, decimal price) =>
+            Task.FromResult(quantity > 0 && price > 0 && quantity * price >= MinNotional);
         public Task<decimal> GetCurrentPriceAsync(string symbol) =>
             CurrentPriceCallback?.Invoke(symbol) ?? Task.FromResult(CurrentPrice);
         public Task<List<MarketData>> GetHistoricalCandlesAsync(
@@ -129,8 +140,12 @@ internal static class TradingBotTestHelper
             string symbol, string side, decimal quantity,
             decimal stopPrice, decimal limitPrice, string? clientOrderId = null)
         {
+            OcoCalls++;
+            LastOcoQuantity = quantity;
             LastOcoStopPrice = stopPrice;
             LastOcoLimitPrice = limitPrice;
+            if (OcoException is not null)
+                return Task.FromException<string>(OcoException);
             return Task.FromResult(OcoOrderId ?? clientOrderId ?? "test-oco");
         }
         public Task<(decimal StopPrice, decimal LimitPrice)> NormalizeOcoPricesAsync(

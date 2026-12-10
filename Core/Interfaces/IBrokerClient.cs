@@ -11,6 +11,7 @@ namespace TradingBot.Core.Interfaces
     {
         Task InitializeAsync(IEnumerable<string> symbols);
         Task<decimal> NormalizeQuantityAsync(string symbol, decimal quantity);
+        Task<bool> MeetsMinNotionalAsync(string symbol, decimal quantity, decimal price);
 
         // 1. Live Data
         Task<decimal> GetCurrentPriceAsync(string symbol);

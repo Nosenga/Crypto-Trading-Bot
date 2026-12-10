@@ -146,7 +146,8 @@ public sealed class PendingTradeTests
         Assert.Equal("TB-test", broker.LastLookupClientOrderId);
         Assert.Equal(0.000999m, trade.Quantity);
         Assert.Equal(50_000m, trade.EntryPrice);
-        Assert.Equal(50m, trade.TotalValue);
+        // Item P6: cost basis covers the tracked (post-fee) quantity only.
+        Assert.Equal(49.95m, trade.TotalValue);
         Assert.Equal(0.05m, trade.Fees);
         Assert.Equal(startingBalance - 50m, portfolio.CurrentBalance);
     }
@@ -745,7 +746,8 @@ public sealed class PendingTradeTests
 
         Assert.Equal(0.000999m, trade.Quantity);
         Assert.Equal(50_100m, trade.EntryPrice);
-        Assert.Equal(50.1m, trade.TotalValue);
+        // Item P6: cost basis covers the tracked (post-fee) quantity only.
+        Assert.Equal(50.0499m, trade.TotalValue);
         Assert.Equal(0.0501m, trade.Fees);
         Assert.Equal(startingBalance - 50.1m,
             (await context.Portfolio.SingleAsync()).CurrentBalance);

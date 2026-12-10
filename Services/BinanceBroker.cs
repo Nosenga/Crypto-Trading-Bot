@@ -109,6 +109,20 @@ public class BinanceBroker : IBrokerClient
         return RoundQuantity(symbol, quantity);
     }
 
+    public async Task<bool> MeetsMinNotionalAsync(
+        string symbol, decimal quantity, decimal price)
+    {
+        if (quantity <= 0 || price <= 0)
+            return false;
+
+        await EnsureFiltersLoadedAsync(symbol);
+        if (!_filters.TryGetValue(symbol, out var filter))
+            throw new InvalidOperationException(
+                $"Exchange filters for {symbol} have not been loaded.");
+
+        return quantity * price >= filter.MinNotional;
+    }
+
     public async Task<(decimal StopPrice, decimal LimitPrice)> NormalizeOcoPricesAsync(
         string symbol, decimal stopPrice, decimal limitPrice)
     {

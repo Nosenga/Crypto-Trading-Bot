@@ -34,6 +34,8 @@ All findings from the multi-agent security and logic audits (Items 1–5, P3, P4
 1.  **Imported Positions:** If the bot restarts and imports an orphaned position from the exchange, it has **no exchange-side protection** (no OCO) until manually verified. Look for the yellow `[!] Verify Import` button on the Trading page. Entering the correct entry price clears the warning and allows the bot to place an OCO.
 2.  **Testnet Environment:** Binance Testnet is for testing API behavior (OCOs, rate limits, fills) only. Testnet prices are synthetic and **must not** be used to evaluate strategy profitability.
 3.  **Live Trading Gate:** Real money trading requires `Mode: Live`, `UseTestnet: false`, `EnableLiveOrders: true`, AND the `LiveTradingAcknowledged` flag to be set securely via **user-secrets or environment variables**. Setting this in `appsettings.json` will not bypass the gate.
+4.  **Arming does not survive a restart (by design).** The armed state lives only in memory (`SafetyService`). Every restart, crash or redeploy starts **disarmed**, and entries are then recorded as `SHADOW_MODE` even though the startup banner still says "LIVE ORDERS ENABLED". The banner describes the configured mode, not the armed state. After any restart, re-arm on purpose (with approval) and check that the next trade's `Notes` hold Binance order IDs rather than `SHADOW_MODE`.
+5.  **Keep the run log across restarts.** Start the bot with append redirection (`>>`) or a dated log file. Overwriting `bot_run.log` on restart erased the only log record of trade #6.
 
 ---
 
@@ -48,3 +50,20 @@ The infrastructure is now stable, secure, and fast. V2 will focus on transformin
 
 ---
 *Built with passion, deep-seeking, and a lot of coffee. We ball.* 🏀🚀
+## Testnet Soak Run Log
+- **Start Time:** 2026-12-10 08:33:51 UTC
+- **Mode:** Live (Testnet API)
+- **Armed Status:** ARMED
+- **Active Strategies:** Micro-Target Scalper (Only)
+- **Starting Equity:** $10,010.57
+
+### Soak run incident, 2026-12-10
+- **Trade #6** (06:30:16 UTC, Micro-Target Scalper, BTCUSDT): the entry filled on Testnet, the OCO was refused locally because the post-fee quantity (0.00204795) was not aligned to the 0.00001 step size, and the emergency-close path sold 0.00204 about 3 s later. About 0.00000795 BTC of dust is left on the account. Recorded P&L (−0.686) counts the BTC entry fee twice and books the dust as a loss; the real result is about −0.199. Fix proposed in `ITEM_P6_OCO_QUANTITY_ROUNDING.md` (awaiting approval).
+- **The bot was restarted after trade #6** and came up **disarmed** (see Runbook item 4). Trade #7 (06:45 UTC) is `SHADOW_MODE`. The "Armed Status: ARMED" line above does not apply after that restart, so results from that point are shadow results, not Testnet API evidence.
+- Micro-Target Scalper stays on hold for live trading until Item P6 is approved, implemented and verified.
+
+### Item P6: OCO quantity rounding and fee accounting (2026-12-10)
+- **Status:** approved and implemented; not yet committed. Testnet verification (item section 5) is still outstanding and needs explicit approval to arm.
+- **Changes:** post-fee quantity rounded down to the exchange step on entry and in pending reconciliation; leftover recorded as `DUST_QTY=` in `Notes`; `TotalValue` is now the cost of the tracked quantity, so base-asset fees count once; OCO skipped and trade flagged when below min notional; a successful emergency close records `OCO_FAILED; emergency closed: <reason>`. New `IBrokerClient.MeetsMinNotionalAsync`.
+- **Tests:** 10 new in `QuantityRoundingTests.cs`; 2 `TotalValue` expectations in `PendingTradeTests.cs` updated to the new cost-basis rule.
+- **Test run (2026-12-10, operator machine, `dotnet test`, .NET 8.0.20):** total 170, passed 170, failed 0, skipped 0.

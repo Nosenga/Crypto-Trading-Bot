@@ -91,6 +91,19 @@ namespace TradingBot.Services
         private static string Truncate(string s, int max = 450) =>
             s.Length <= max ? s : s[..max];
 
+        // Trade.Notes is limited to 500 characters; existing content is kept
+        // and the appended text is cut short if the limit would be exceeded.
+        private static string AppendNote(string? notes, string addition, int max = 500)
+        {
+            var combined = string.IsNullOrEmpty(notes)
+                ? addition
+                : $"{notes} | {addition}";
+            return combined.Length <= max ? combined : combined[..max];
+        }
+
+        private static string DustNote(decimal dustQuantity) =>
+            $"DUST_QTY={dustQuantity.ToString(CultureInfo.InvariantCulture)}";
+
         private async Task<PriceResult> GetCurrentPriceResultAsync(string symbol)
         {
             try
@@ -456,12 +469,25 @@ namespace TradingBot.Services
                         ? fill.Fee
                         : 0m;
 
-                    quantity = fill.ExecutedQuantity - baseFee;
-                    if (quantity <= 0)
+                    var netQuantity = fill.ExecutedQuantity - baseFee;
+                    if (netQuantity <= 0)
                     {
                         throw new InvalidOperationException(
                             $"The filled {symbol} quantity is not positive after fees.");
                     }
+
+                    // A base-asset commission leaves a quantity that is not a
+                    // whole number of exchange steps. Only the rounded-down
+                    // amount can be protected by an OCO or sold; the remainder
+                    // stays on the account as dust.
+                    quantity = await _brokerClient.NormalizeQuantityAsync(
+                        symbol, netQuantity);
+                    if (quantity <= 0)
+                    {
+                        throw new InvalidOperationException(
+                            $"The filled {symbol} quantity rounds to zero after fees.");
+                    }
+                    var dustQuantity = netQuantity - quantity;
 
                     currentPrice = fill.AveragePrice;
                     totalCost = fill.ExecutedQuantity * currentPrice;
@@ -472,11 +498,16 @@ namespace TradingBot.Services
                         : 0m;
                     recordedEntryFee = await GetFeeInQuoteAsync(fill, symbol);
 
-                    trade.Notes = fill.OrderId;
+                    trade.Notes = dustQuantity > 0
+                        ? AppendNote(fill.OrderId, DustNote(dustQuantity))
+                        : fill.OrderId;
                     trade.Quantity = quantity;
                     trade.EntryPrice = currentPrice;
                     trade.Fees = recordedEntryFee;
-                    trade.TotalValue = totalCost;
+                    // Cost basis of the tracked quantity only. Cash spent
+                    // (totalCost + entryFee) is still debited in full below;
+                    // the base-asset fee is counted once, through Fees.
+                    trade.TotalValue = quantity * currentPrice;
                 }
                 catch (OrderRejectedException ex)
                 {
@@ -562,6 +593,24 @@ namespace TradingBot.Services
 
             if (!isShadowTrade && stopLoss is > 0 && takeProfit is > 0)
             {
+                if (!await _brokerClient.MeetsMinNotionalAsync(
+                        symbol, quantity, trade.EntryPrice))
+                {
+                    // The exchange would refuse both the OCO and a market
+                    // sell, so neither is attempted. The position is left
+                    // open and flagged for manual review.
+                    trade.Notes = AppendNote(
+                        trade.Notes,
+                        "OCO_SKIPPED: below min notional after fee rounding; position unprotected");
+                    await _context.SaveChangesAsync();
+                    _logger.LogCritical(
+                        "OCO skipped for trade #{TradeId} {Symbol}: quantity {Quantity} is below the exchange minimum notional",
+                        trade.Id, symbol, quantity);
+                    throw new InvalidOperationException(
+                        $"Trade #{trade.Id} {symbol} is below the exchange minimum notional after " +
+                        "fee rounding. No OCO was placed; the position requires manual review.");
+                }
+
                 try
                 {
                     var ocoClientOrderId = await _brokerClient.PlaceOcoOrderAsync(
@@ -599,6 +648,12 @@ namespace TradingBot.Services
                             throw new InvalidOperationException(
                                 $"Trade #{trade.Id} could not be closed after OCO placement failed.");
                         }
+
+                        // Keep the reason on the row; the log may not survive.
+                        closeResult.Trade.Notes = AppendNote(
+                            closeResult.Trade.Notes,
+                            $"OCO_FAILED; emergency closed: {ex.Message}");
+                        await _context.SaveChangesAsync();
 
                         await UpdatePortfolioAsync();
                     }
@@ -1121,14 +1176,38 @@ namespace TradingBot.Services
                         StringComparison.OrdinalIgnoreCase)
                         ? fill.Fee
                         : 0m;
-                    var quantity = fill.ExecutedQuantity - baseFee;
-                    if (quantity <= 0 || fill.AveragePrice <= 0)
+                    var netQuantity = fill.ExecutedQuantity - baseFee;
+                    if (netQuantity <= 0 || fill.AveragePrice <= 0)
                     {
                         _logger.LogError(
                             "Order lookup for pending trade #{Id} returned invalid fills; leaving it pending",
                             trade.Id);
                         continue;
                     }
+
+                    decimal quantity;
+                    try
+                    {
+                        quantity = await _brokerClient.NormalizeQuantityAsync(
+                            trade.Symbol, netQuantity);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(
+                            ex,
+                            "Could not round the filled quantity for pending trade #{Id} ({Symbol}); leaving it pending",
+                            trade.Id, trade.Symbol);
+                        continue;
+                    }
+
+                    if (quantity <= 0)
+                    {
+                        _logger.LogError(
+                            "Filled quantity for pending trade #{Id} rounds to zero after fees; leaving it pending",
+                            trade.Id);
+                        continue;
+                    }
+                    var dustQuantity = netQuantity - quantity;
 
                     var totalCost = fill.ExecutedQuantity * fill.AveragePrice;
                     var quoteFee = string.Equals(
@@ -1139,9 +1218,12 @@ namespace TradingBot.Services
                     trade.Status = TradeStatus.Executed;
                     trade.Quantity = quantity;
                     trade.EntryPrice = fill.AveragePrice;
-                    trade.TotalValue = totalCost;
+                    // Cost basis of the tracked quantity; cash is debited in full below.
+                    trade.TotalValue = quantity * fill.AveragePrice;
                     trade.Fees = await GetFeeInQuoteAsync(fill, trade.Symbol);
                     trade.Notes = $"{trade.Notes} | ORDER:{fill.OrderId} | Resolved: Filled";
+                    if (dustQuantity > 0)
+                        trade.Notes = AppendNote(trade.Notes, DustNote(dustQuantity));
 
                     var portfolio = await GetPortfolioAsync();
                     portfolio.CurrentBalance -= totalCost + quoteFee;
