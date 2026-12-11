@@ -1,8 +1,8 @@
 # ⚡ CryptoForge
 
-**Part of the TradeForge family.** CryptoForge is a self-hosted, long-only spot crypto trading bot for Binance, built in C# on ASP.NET Core 8. It watches BTC and ETH, runs rule-based strategies on 1-hour and 15-minute candles, and places orders with exchange-side OCO stop loss and take profit. A web dashboard shows equity, signals, open positions and exactly why the bot is or isn't trading.
+**Part of the [TradeForge](https://github.com/Nosenga/TradeForge) family.** CryptoForge is a self-hosted, long-only spot crypto trading bot for Binance, built in C# on ASP.NET Core 8. It watches BTC and ETH, runs rule-based strategies on 1-hour and 15-minute candles, and places orders with exchange-side OCO stop loss and take profit. A web dashboard shows equity, signals, open positions and exactly why the bot is or isn't trading.
 
-![TradeForge Ecosystem](https://img.shields.io/badge/Ecosystem-TradeForge-blueviolet)
+![TradeForge family](https://img.shields.io/badge/family-TradeForge-blueviolet)
 ![Status](https://img.shields.io/badge/status-testnet_validation-yellow)
 ![C#](https://img.shields.io/badge/C%23-.NET_8-blue)
 ![Tests](https://img.shields.io/badge/tests-170_passing-brightgreen)
@@ -14,6 +14,7 @@
 
 ## 📋 Table of Contents
 
+- [The TradeForge Family](#-the-tradeforge-family)
 - [What is CryptoForge?](#-what-is-cryptoforge)
 - [Features](#-features)
 - [Tech Stack](#️-tech-stack)
@@ -30,9 +31,24 @@
 
 ---
 
+## 🧩 The TradeForge Family
+
+CryptoForge is one of four projects in the **TradeForge** environment. Each lives in its own repo and runs on its own, but they share a look (the TradeForge theme), the same safety rule (paper, demo or testnet before any real money) and the same honesty rule (a win rate is only shown if a real backtest produced it). [TradeForge](https://github.com/Nosenga/TradeForge) is the umbrella platform and its README describes how they fit together.
+
+| Project | Role | Markets | Stack | Local address | Status |
+|---|---|---|---|---|---|
+| [**TradeForge**](https://github.com/Nosenga/TradeForge) | Umbrella platform: bots, signals, backtesting, Learn | Forex, gold, BTC (MT5 or Twelve Data) | FastAPI + React + Supabase | API `:8001`, UI `:5173` | Paper and MT5 demo bots |
+| [**SignalForge**](https://github.com/Nosenga/SignalForge) | Signals you copy into MetaTrader by hand | XAUUSD, EURUSD, USDJPY | FastAPI + SQLite | `:8000` | Live signals + Telegram alerts |
+| [**ScalpForge**](https://github.com/Nosenga/ScalpForge) | Scalping bot for MT5 | Forex, gold, BTC (MT5 demo) | Python + MetaTrader5 | `:8765` | Watch-only: backtest found no edge |
+| [**CryptoForge**](https://github.com/Nosenga/CryptoForge) | Binance Spot bot with exchange-side OCO | BTCUSDT, ETHUSDT | ASP.NET Core 8 + SQLite | `:5021` | Testnet validation, edge not proven |
+
+📍 **You are here: CryptoForge.** Every project has its own port, so all four can run at once on one PC.
+
+---
+
 ## 🎯 What is CryptoForge?
 
-TradeForge is the main multi-asset platform. SignalForge generates forex signals you take by hand. CryptoForge is the one that **executes**: it trades Binance Spot on its own, inside hard safety limits.
+TradeForge is the umbrella, multi-asset platform. SignalForge generates forex signals you take by hand. CryptoForge is the one that **executes**: it trades Binance Spot on its own, inside hard safety limits.
 
 It:
 
@@ -137,7 +153,7 @@ Built so the bot can watch the market and you only have to watch the bot.
 ## 📂 Project Structure
 
 ```
-Trading_Bot_Website/
+CryptoForge/                   # local folder: Trading_Bot_Website
 ├── Program.cs                 # DI, live gate, startup reconciliation, pipeline
 ├── Controllers/               # Account, Admin, Backtest, Dashboard, Strategy, Trading
 ├── Core/Interfaces/           # IBrokerClient, IPriceFeed
@@ -204,7 +220,7 @@ dotnet ef database update
 dotnet run >> bot_run.log
 ```
 
-Open **http://localhost:5021** and sign in as `admin`.
+Open **http://localhost:5021** and sign in as `admin`. Port 5021 doesn't clash with the rest of the family (8000, 8001, 8765), so all of them can run together.
 
 > The app refuses to start without `Admin:PasswordHash`. Make one with `TradingBot.Tools.PasswordHasher.Hash("your-password")`.
 
@@ -373,4 +389,8 @@ Private - Personal Project
 
 ---
 
-### Built because I am way to lazy to be physically analyzing the market all the GAWD DAMN TIME ✌️🫩 by Godfrey Nosenga
+### Built because I am way too lazy to be physically analyzing the market all the GAWD DAMN TIME ✌️🫩 by Godfrey Nosenga
+
+**The TradeForge family:** [TradeForge](https://github.com/Nosenga/TradeForge) · [SignalForge](https://github.com/Nosenga/SignalForge) · [ScalpForge](https://github.com/Nosenga/ScalpForge) · [CryptoForge](https://github.com/Nosenga/CryptoForge)
+
+**Last Updated**: 2026-12-11
